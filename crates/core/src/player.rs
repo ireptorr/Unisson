@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::spotify::RepeatMode;
-use crate::spotify::model::{Named, Track, raw};
+use crate::spotify::model::{Named, Playback, Track, raw};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Status {
@@ -33,6 +33,8 @@ pub struct Player {
     pub volume: f32,
     /// Lecture demandée, son pas encore sorti.
     pub starting: bool,
+    /// Playlist, album ou artiste d'où vient le titre.
+    pub context: Option<String>,
     /// Le titre en cours est dans les titres likés ; `None` tant qu'on ne sait pas.
     pub saved: Option<bool>,
 }
@@ -51,6 +53,7 @@ impl Default for Player {
             repeat: RepeatMode::Off,
             volume: 0.6,
             starting: false,
+            context: None,
             saved: None,
         }
     }
@@ -88,6 +91,7 @@ impl Player {
             self.saved = None;
             self.track = track;
         }
+        self.context = state.context.and_then(|context| context.uri);
         self.paused = state.paused;
         self.position = millis(state.position);
         self.at = now;
@@ -99,6 +103,28 @@ impl Player {
             _ => RepeatMode::Off,
         };
         self.starting = self.starting && state.paused;
+    }
+
+    /// Ce que joue un autre appareil, tel que Spotify vient de le décrire.
+    pub fn follow(&mut self, playback: Playback) {
+        self.asked_uri = None;
+        if self.track.as_ref().map(|known| &known.uri) != playback.track.as_ref().map(|track| &track.uri) {
+            self.saved = None;
+        }
+        self.duration = Duration::from_millis(playback.track.as_ref().map_or(0, |track| track.duration_ms));
+        self.track = playback.track;
+        self.context = playback.context;
+        self.paused = !playback.playing;
+        self.position = Duration::from_millis(playback.position_ms);
+        self.at = Instant::now();
+        self.shuffle = playback.shuffle;
+        self.repeat = playback.repeat;
+        self.starting = false;
+    }
+
+    /// Temps avant la fin du titre, s'il joue.
+    pub fn left(&self, now: Instant) -> Option<Duration> {
+        (!self.paused && !self.duration.is_zero()).then(|| self.duration.saturating_sub(self.position_at(now)))
     }
 }
 
@@ -159,8 +185,9 @@ pub fn loudness(slider: f32) -> f32 {
 
 #[derive(Debug, Deserialize)]
 pub struct SdkState {
+    context: Option<From>,
     track_window: TrackWindow,
-    paused: bool,
+    pub paused: bool,
     #[serde(default)]
     position: f64,
     #[serde(default)]
@@ -216,14 +243,20 @@ impl SdkTrack {
             Some(album) => (Some(named(album.name, album.uri)), raw::largest(album.images)),
             None => (None, None),
         };
+        let mut artists: Vec<_> = self.artists.into_iter().map(|artist| named(artist.name, artist.uri)).collect();
+        if artists.is_empty() {
+            // Un épisode n'a pas d'artiste : son podcast tient la place de l'album.
+            artists.extend(album.clone());
+        }
         Some(Track {
             uri: self.uri?,
             name: self.name,
-            artists: self.artists.into_iter().map(|artist| named(artist.name, artist.uri)).collect(),
+            artists,
             album,
             image,
             duration_ms: self.duration_ms,
             playable: true,
+            ..Track::default()
         })
     }
 }

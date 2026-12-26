@@ -7,8 +7,9 @@ use std::time::Instant;
 use unisson_protocol::{Friend, JamState, Message, Profile, Track as Shared};
 
 use crate::player::Player;
+use crate::settings::Preferences;
 use crate::social::{Status, now_ms};
-use crate::spotify::model::{Named, Track};
+use crate::spotify::model::{Card, Device, Named, Track};
 
 #[derive(Debug, Clone, Default)]
 pub struct State {
@@ -18,6 +19,40 @@ pub struct State {
     pub notices: Vec<Notice>,
     /// Augmente quand une seconde instance demande la fenêtre.
     pub focus_requests: u64,
+    pub devices: Devices,
+    pub sleep: Option<Sleep>,
+    /// Augmente quand la bibliothèque ou une playlist change : les listes affichées se relisent.
+    pub library: u64,
+    /// Dernière playlist créée vide : l'interface l'ouvre.
+    pub created: Option<Card>,
+    /// Augmente quand le contenu d'une playlist n'est plus celui qui est affiché.
+    pub contents: u64,
+    /// Augmente quand des titres rejoignent la file.
+    pub queue: u64,
+    /// Playlists, albums et artistes lancés, le dernier d'abord.
+    pub recent: Arc<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Devices {
+    pub list: Vec<Device>,
+    pub loading: bool,
+    /// Autre appareil qui joue et que l'on commande. `None` quand c'est cet ordinateur.
+    pub remote: Option<Device>,
+}
+
+/// Arrêt programmé de la lecture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sleep {
+    At(Instant),
+    EndOfTrack,
+}
+
+impl State {
+    /// Volume de l'appareil qui joue. `None` s'il ne se règle pas d'ici.
+    pub fn volume(&self) -> Option<f32> {
+        self.devices.remote.as_ref().map_or(Some(self.player.volume), |device| device.volume)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -28,6 +63,13 @@ pub struct Session {
     pub redirect: String,
     /// Page de connexion en cours, à recopier si le navigateur ne s'ouvre pas.
     pub login_page: Option<String>,
+    /// L'exécutable connaît déjà le Client ID et le serveur d'amis.
+    pub ready_made: bool,
+    /// Compte d'amis supprimé par l'utilisateur.
+    pub friends_off: bool,
+    /// Il faut se reconnecter une fois pour que tout marche.
+    pub outdated: bool,
+    pub preferences: Preferences,
 }
 
 #[derive(Debug, Clone)]
@@ -136,5 +178,6 @@ pub fn from_shared(track: &Shared) -> Track {
         image: track.image.clone(),
         duration_ms: track.duration_ms,
         playable: true,
+        ..Track::default()
     }
 }

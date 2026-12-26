@@ -1,0 +1,27 @@
+[package]
+name = "unisson-windows"
+description = "Ce qu'Unisson demande directement à Windows : boutons de la barre des tâches et lancement au démarrage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-registry = "0.6"
+
+# Windows ne se pilote qu'avec `unsafe` : c'est la seule caisse qui l'autorise, et elle ne fait que ça.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"

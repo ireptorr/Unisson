@@ -5,8 +5,11 @@
 //! par [`unisson_core::Core`].
 
 mod app;
+mod bar;
+mod cards;
+mod cover;
 mod cx;
-mod deck;
+mod devices;
 mod dialogs;
 mod format;
 mod icons;
@@ -14,10 +17,16 @@ mod pages;
 mod people;
 mod pictures;
 pub mod player_view;
+mod shelf;
+mod side;
+mod sidebar;
+mod stage;
+pub mod taskbar;
 mod theme;
 mod thread;
 mod toasts;
 mod tracks;
+mod transport;
 mod widgets;
 
-pub use app::App;
+pub use crate::app::{App, LEAST_WINDOW, USUAL_WINDOW};

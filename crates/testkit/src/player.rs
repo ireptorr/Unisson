@@ -114,6 +114,11 @@ impl FakePlayer {
         });
     }
 
+    /// La lecture est partie sur un autre appareil : le lecteur se tait.
+    pub fn silence(&self) {
+        self.0.change(|playing| playing.paused = true);
+    }
+
     /// Titre, position et pause de ce qui sort du lecteur.
     pub fn sound(&self) -> Option<(String, Duration, bool)> {
         let playing = self.0.playing.lock().unwrap();

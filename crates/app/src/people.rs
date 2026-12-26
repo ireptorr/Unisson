@@ -92,14 +92,7 @@ impl People {
         let reachable = matches!(social.status, LinkStatus::Online | LinkStatus::Connecting);
         if state.session.server.is_none() {
             head(ui, cx, false);
-            message(
-                ui,
-                "Aucun serveur d'amis",
-                "Spotify ne partage ni l'activité des amis, ni les messages, ni les jams avec les autres applications. Ils passent donc par un petit serveur que tes amis et toi utilisez.",
-            );
-            if ui.vertical_centered(|ui| button(ui, "Indiquer un serveur", Tone::Main).clicked()).inner {
-                cx.go(Route::Settings);
-            }
+            missing(ui, cx);
         } else if social.me.is_some() && reachable {
             // Un ami retiré emporte sa conversation.
             if self.thread.as_ref().is_some_and(|thread| social.friend(thread.friend()).is_none()) {
@@ -111,16 +104,44 @@ impl People {
             }
         } else {
             head(ui, cx, false);
-            let (title, text) = match social.status {
-                LinkStatus::Refused => (
-                    "Connexion refusée",
-                    "Le serveur n'a pas reconnu ton compte Spotify. Déconnecte-toi puis reconnecte-toi dans les réglages.",
-                ),
-                LinkStatus::Outdated => ("Mise à jour nécessaire", "Cette version d'Unisson est trop ancienne pour ce serveur."),
-                _ => ("Connexion aux amis", "Le serveur ne répond pas encore. Nouvel essai en cours."),
-            };
+            let (title, text) = trouble(social.status);
             message(ui, title, text);
         }
+    }
+}
+
+fn trouble(status: LinkStatus) -> (&'static str, &'static str) {
+    match status {
+        LinkStatus::Refused => {
+            ("Connexion refusée", "Le serveur n'a pas reconnu ton compte Spotify. Déconnecte-toi puis reconnecte-toi dans les réglages.")
+        }
+        LinkStatus::Outdated => ("Mise à jour nécessaire", "Cette version d'Unisson est trop ancienne pour ce serveur."),
+        _ => ("Connexion aux amis", "Le serveur ne répond pas encore. Nouvel essai en cours."),
+    }
+}
+
+/// Pas de serveur : l'utilisateur a supprimé son compte, ou cette version n'en connaît aucun.
+fn missing(ui: &mut Ui, cx: &mut Cx) {
+    if cx.state.session.friends_off {
+        message(ui, "Tu as supprimé ton compte d'amis", "Tu peux en recréer un quand tu veux. Il repart de zéro.");
+        if ui.vertical_centered(|ui| button(ui, "Retrouver des amis", Tone::Main).clicked()).inner {
+            cx.send(Command::EnableFriends);
+        }
+        return;
+    }
+    message(ui, "Aucun serveur d'amis", "Cette version d'Unisson n'en contient pas. Tu peux en indiquer un dans les réglages avancés.");
+    if ui.vertical_centered(|ui| button(ui, "Ouvrir les réglages", Tone::Main).clicked()).inner {
+        cx.go(Route::Settings);
+    }
+}
+
+/// La même explication, pour une page qui a besoin des amis.
+pub fn unreachable(ui: &mut Ui, cx: &mut Cx) {
+    if cx.state.session.server.is_none() {
+        missing(ui, cx);
+    } else {
+        let (title, text) = trouble(cx.state.social.status);
+        message(ui, title, text);
     }
 }
 

@@ -1,18 +1,16 @@
-//! Le jam : qui est là, ce qui joue, ce qui suit. Hors jam, la file ordinaire.
+//! Le jam : qui est là, ce qui joue, ce qui suit.
 
 use eframe::egui::{RichText, Ui, pos2, vec2};
-use unisson_core::model::Track;
-use unisson_core::{Command, LinkStatus, Remote, from_shared};
+use unisson_core::{Command, LinkStatus, from_shared};
 use unisson_protocol::{ClientMessage, JamAction, JamState};
 
-use super::Route;
 use crate::cx::Cx;
 use crate::dialogs::{Dialog, Purpose, code_form};
 use crate::format::count;
 use crate::icons;
 use crate::theme::{GROUND, MUSIC, PANEL, PEOPLE, SOFT, TEXT, body, strong, title};
-use crate::tracks::{ROW, Row, list, row};
-use crate::widgets::{self, IconButton, Tone, button, checkbox, empty, heading, loaded, page_title, paint_line};
+use crate::tracks::{ROW, Row, row};
+use crate::widgets::{self, IconButton, Tone, button, checkbox, empty, heading, page_title, paint_line};
 
 #[derive(Default)]
 pub struct Jam {
@@ -30,11 +28,7 @@ impl Jam {
 
     fn start(&mut self, ui: &mut Ui, cx: &mut Cx) {
         if cx.state.social.status != LinkStatus::Online {
-            empty(ui, "Le jam a besoin du serveur d'amis", "Indique son adresse dans les réglages, ou attends que la connexion revienne.");
-            if ui.vertical_centered(|ui| button(ui, "Ouvrir les réglages", Tone::Main).clicked()).inner {
-                cx.go(Route::Settings);
-            }
-            return;
+            return crate::people::unreachable(ui, cx);
         }
         let block = |ui: &mut Ui, heading: &str, text: &str, content: &mut dyn FnMut(&mut Ui)| {
             eframe::egui::Frame::NONE.fill(PANEL).corner_radius(16).inner_margin(24).show(ui, |ui| {
@@ -167,35 +161,4 @@ fn members(ui: &mut Ui, cx: &mut Cx, jam: &JamState, host: bool) {
             }
         }
     });
-}
-
-#[derive(Default)]
-pub struct Queue {
-    /// La file change à chaque titre : elle est relue quand le lecteur avance.
-    tracks: Option<(Option<String>, Remote<Vec<Track>>)>,
-}
-
-impl Queue {
-    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        if let Some(jam) = cx.state.social.jam.clone() {
-            page_title(ui, "File du jam");
-            return room(ui, cx, &jam);
-        }
-        page_title(ui, "À suivre");
-        let playing = cx.state.player.track.as_ref().map(|track| track.uri.clone());
-        if self.tracks.as_ref().is_none_or(|(of, _)| *of != playing) {
-            self.tracks = Some((playing, cx.core.fetch(|api| async move { api.queue().await })));
-        }
-        let Some((_, tracks)) = &self.tracks else { return };
-        let retry = loaded(ui, tracks, |ui, tracks| {
-            if tracks.is_empty() {
-                empty(ui, "La file est vide", "Ajoute des titres depuis leur menu.");
-            } else {
-                list(ui, cx, "file", tracks, None, false);
-            }
-        });
-        if retry {
-            self.tracks = None;
-        }
-    }
 }

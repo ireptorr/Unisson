@@ -1,44 +1,55 @@
-//! La fenêtre : trois colonnes, la platine, la page, les gens.
+//! La fenêtre : la bibliothèque à gauche, la page au milieu, les gens à droite, le lecteur en bas.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui::{
-    self, Context, CursorIcon, Id, Key, Modifiers, PointerButton, Rect, Role, Sense, TextEdit, Ui, UiBuilder, UserAttentionType,
-    ViewportCommand, WidgetInfo, pos2, vec2,
+    self, Align2, Area, Context, DragAndDrop, Id, Key, Modifiers, Order, PointerButton, Rect, Role, TextEdit, Ui, UiBuilder,
+    UserAttentionType, Vec2, ViewportCommand, WidgetInfo, WindowLevel, pos2, vec2,
 };
 use unisson_core::{Command, Core, State};
 
-use crate::cx::{Ask, Cx};
-use crate::deck::Deck;
+use crate::bar::{self, Bar};
+use crate::cx::{Ask, Cx, Dragged, Mode};
 use crate::dialogs::Dialog;
+use crate::format::count;
 use crate::icons;
 use crate::pages::welcome::Welcome;
 use crate::pages::{History, Route};
 use crate::people::People;
 use crate::pictures::Pictures;
-use crate::theme::{self, GROUND, MUSIC, PEOPLE, RAISED, SOFT, TEXT, body, mix, strong};
+use crate::shelf::Shelf;
+use crate::side::{Panels, Side};
+use crate::sidebar::{self, Sidebar};
+use crate::stage::{self, Stage};
+use crate::theme::{self, GROUND, MUSIC, ON_MUSIC, PEOPLE, SOFT, TEXT, body, strong};
 use crate::widgets::{self, IconButton};
 
 const TOP: f32 = 62.0;
-/// Largeur sous laquelle les liens du haut deviennent des pictogrammes.
-const COMPACT: f32 = 600.0;
-const LINKS: [(Route, char, &str); 5] = [
-    (Route::Home, icons::HOUSE, "Accueil"),
-    (Route::Library, icons::LIBRARY, "Bibliothèque"),
-    (Route::Queue, icons::LIST_MUSIC, "À suivre"),
-    (Route::Lyrics, icons::MIC_VOCAL, "Paroles"),
-    (Route::Jam, icons::HEADPHONES, "Jam"),
-];
+/// En dessous de cette largeur, la page étoufferait : la bibliothèque se réduit aux pochettes.
+const LEAST_PAGE: f32 = 480.0;
 const VOLUME_STEP: f32 = 0.05;
+const SEEK_STEP: Duration = Duration::from_secs(5);
+pub const LEAST_WINDOW: [f32; 2] = [940.0, 600.0];
+pub const USUAL_WINDOW: [f32; 2] = [1280.0, 800.0];
 
 pub struct App {
     core: Core,
     pictures: Pictures,
-    deck: Deck,
-    people: People,
-    welcome: Welcome,
-    /// Absent tant que personne n'est connecté.
+    /// Absente tant que personne n'est connecté, comme `history`.
+    shelf: Option<Shelf>,
     history: Option<History>,
+    sidebar: Sidebar,
+    bar: Bar,
+    people: People,
+    panels: Panels,
+    side: Option<Side>,
+    stage: Stage,
+    mode: Mode,
+    /// Taille à retrouver en quittant le mini-lecteur.
+    window: Option<Vec2>,
+    started: bool,
+    welcome: Welcome,
     dialog: Option<Dialog>,
     seen: Seen,
 }
@@ -47,8 +58,11 @@ pub struct App {
 #[derive(Default)]
 struct Seen {
     unread: u32,
+    title: String,
     focus_requests: u64,
     reading: Option<String>,
+    /// Playlist neuve déjà ouverte.
+    created: Option<String>,
 }
 
 impl App {
@@ -57,10 +71,18 @@ impl App {
         Self {
             core,
             pictures: Pictures::default(),
-            deck: Deck::default(),
-            people: People::default(),
-            welcome: Welcome::default(),
+            shelf: None,
             history: None,
+            sidebar: Sidebar::default(),
+            bar: Bar::default(),
+            people: People::default(),
+            panels: Panels::default(),
+            side: Some(Side::People),
+            stage: Stage::default(),
+            mode: Mode::Window,
+            window: None,
+            started: false,
+            welcome: Welcome::default(),
             dialog: None,
             seen: Seen::default(),
         }
@@ -73,59 +95,158 @@ impl App {
     /// Titre de la fenêtre, retour au premier plan et clignotement dans la barre des tâches.
     fn tell_system(&mut self, ctx: &Context, state: &State) {
         let unread = state.social.unread();
-        if unread != self.seen.unread {
-            let title = if unread > 0 { format!("({unread}) Unisson") } else { "Unisson".to_owned() };
+        let playing = state.player.track.as_ref().filter(|_| !state.player.paused);
+        let name = playing.map_or_else(|| "Unisson".to_owned(), |track| format!("{} · {}", track.name, track.artist_names()));
+        let title = if unread > 0 { format!("({unread}) {name}") } else { name };
+        if title != self.seen.title {
+            self.seen.title.clone_from(&title);
             ctx.send_viewport_cmd(ViewportCommand::Title(title));
-            if unread > self.seen.unread && !ctx.input(|input| input.focused) {
-                ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
-            }
-            self.seen.unread = unread;
         }
+        if unread > self.seen.unread && !ctx.input(|input| input.focused) {
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
+        }
+        self.seen.unread = unread;
         if state.focus_requests != self.seen.focus_requests {
             self.seen.focus_requests = state.focus_requests;
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
+        if state.session.preferences.close_minimizes && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+    }
+
+    fn set_mode(&mut self, ctx: &Context, mode: Mode) {
+        if self.mode == mode {
+            return;
+        }
+        let send = |command| ctx.send_viewport_cmd(command);
+        match self.mode {
+            Mode::Window => {}
+            Mode::FullScreen => send(ViewportCommand::Fullscreen(false)),
+            Mode::Mini => {
+                send(ViewportCommand::WindowLevel(WindowLevel::Normal));
+                send(ViewportCommand::MinInnerSize(LEAST_WINDOW.into()));
+                send(ViewportCommand::InnerSize(self.window.take().unwrap_or(USUAL_WINDOW.into())));
+            }
+        }
+        match mode {
+            Mode::Window => {}
+            Mode::FullScreen => send(ViewportCommand::Fullscreen(true)),
+            Mode::Mini => {
+                self.window = Some(ctx.content_rect().size());
+                send(ViewportCommand::Maximized(false));
+                send(ViewportCommand::MinInnerSize(stage::MINI_LEAST.into()));
+                send(ViewportCommand::InnerSize(stage::MINI.into()));
+                send(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+            }
+        }
+        self.mode = mode;
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let state = self.core.state();
         self.tell_system(&ctx, &state);
+        if !std::mem::replace(&mut self.started, true) && ctx.content_rect().width() < LEAST_WINDOW[0] - 1.0 {
+            // Fermée en mini-lecteur la dernière fois.
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(USUAL_WINDOW.into()));
+        }
         self.pictures.begin_frame();
-        let mut cx = Cx { core: &self.core, state: Arc::clone(&state), pictures: &mut self.pictures, asks: Vec::new() };
         ui.painter().rect_filled(ui.max_rect(), 0, GROUND);
+        let logged_in = state.session.logged_in;
+        if !logged_in {
+            // Le compte suivant ne doit rien voir de celui-ci.
+            (self.shelf, self.history, self.dialog) = (None, None, None);
+            self.panels = Panels::default();
+            self.sidebar = Sidebar::default();
+            self.set_mode(&ctx, Mode::Window);
+        }
+        let mut shelf = self.shelf.take().unwrap_or_else(|| Shelf::new(state.library));
+        if logged_in {
+            shelf.poll(&self.core, state.library);
+        }
+        let mut cx = Cx {
+            core: &self.core,
+            state: Arc::clone(&state),
+            pictures: &mut self.pictures,
+            shelf: &shelf,
+            side: self.side,
+            asks: Vec::new(),
+        };
 
-        if state.session.logged_in {
+        if logged_in {
             let history = self.history.get_or_insert_with(|| History::new(&cx));
-            if self.dialog.is_none() {
-                shortcuts(&ctx, &mut cx, self.people.is_open());
+            let created = state.created.as_ref().map(|playlist| playlist.id.clone());
+            if created != self.seen.created {
+                self.seen.created.clone_from(&created);
+                cx.asks.extend(created.map(|id| Ask::Go(Route::Playlist(id))));
             }
-            shell(ui, &mut cx, history, &mut self.deck, &mut self.people);
+            if self.dialog.is_none() {
+                shortcuts(&ctx, &mut cx, &mut self.bar, self.people.is_open(), self.mode);
+            }
+            match self.mode {
+                Mode::Window => {
+                    let parts =
+                        Parts { sidebar: &mut self.sidebar, bar: &mut self.bar, people: &mut self.people, panels: &mut self.panels };
+                    shell(ui, &mut cx, history, parts);
+                }
+                Mode::Mini => self.stage.mini(ui, &mut cx),
+                Mode::FullScreen => self.stage.full(ui, &mut cx),
+            }
         } else {
-            self.history = None;
-            self.dialog = None;
             self.welcome.ui(ui, &mut cx);
         }
         if self.dialog.as_mut().is_some_and(|dialog| dialog.show(&ctx, &mut cx)) {
             self.dialog = None;
         }
-        crate::toasts::show(&ctx, &mut cx);
+        let bar = match self.mode {
+            Mode::Window => Some(if logged_in { bar::HEIGHT } else { 0.0 }),
+            Mode::FullScreen | Mode::Mini => None,
+        };
+        crate::toasts::show(&ctx, &mut cx, bar);
+        dragged(&ctx);
 
+        let mut mode = None;
+        let mut retry = false;
         for ask in std::mem::take(&mut cx.asks) {
             match (ask, &mut self.history) {
                 (Ask::Dialog(dialog), _) => self.dialog = Some(*dialog),
-                (Ask::Thread(friend), _) => self.people.open(friend),
+                (Ask::Thread(friend), _) => {
+                    self.people.open(friend);
+                    self.side = Some(Side::People);
+                    mode = mode.or((self.mode != Mode::Window).then_some(Mode::Window));
+                }
+                (Ask::Side(side), _) => self.side = (self.side != Some(side)).then_some(side),
+                (Ask::Mode(wanted), _) => mode = Some(wanted),
+                (Ask::RetryShelf, _) => retry = true,
                 (Ask::Go(route), Some(history)) => history.go(&cx, route),
+                (Ask::Search(text), Some(history)) => {
+                    history.go(&cx, Route::Search);
+                    if let Some(field) = history.current().search_text() {
+                        *field = text;
+                    }
+                }
                 (Ask::Back, Some(history)) => history.back(),
                 (Ask::Forward, Some(history)) => history.forward(),
                 (_, None) => {}
             }
             ctx.request_repaint();
         }
+        if retry {
+            shelf.retry();
+        }
+        if logged_in {
+            self.shelf = Some(shelf);
+        }
+        if let Some(mode) = mode {
+            self.set_mode(&ctx, mode);
+        }
 
         // Un message n'est lu que si la fenêtre est vraiment regardée.
-        let reading = self.people.reading().filter(|_| ctx.input(|input| input.focused)).map(str::to_owned);
+        let watching = self.side == Some(Side::People) && self.mode == Mode::Window && ctx.input(|input| input.focused);
+        let reading = self.people.reading().filter(|_| watching).map(str::to_owned);
         if reading != self.seen.reading {
             self.core.send(Command::Reading(reading.clone()));
             self.seen.reading = reading;
@@ -147,21 +268,39 @@ impl eframe::App for App {
     }
 }
 
-fn shell(ui: &mut Ui, cx: &mut Cx, history: &mut History, deck: &mut Deck, people: &mut People) {
-    let area = ui.max_rect();
-    let left = area.left() + (area.width() * 0.23).clamp(256.0, 340.0).round();
-    let right = area.right() - (area.width() * 0.22).clamp(256.0, 330.0).round();
+struct Parts<'a> {
+    sidebar: &'a mut Sidebar,
+    bar: &'a mut Bar,
+    people: &'a mut People,
+    panels: &'a mut Panels,
+}
+
+fn shell(ui: &mut Ui, cx: &mut Cx, history: &mut History, parts: Parts) {
+    let window = ui.max_rect();
+    let area = window.with_max_y(window.bottom() - bar::HEIGHT);
+    let right_width = if cx.side.is_some() { (area.width() * 0.23).clamp(256.0, 340.0).round() } else { 0.0 };
+    let wide = (area.width() * 0.21).clamp(248.0, 330.0).round();
+    let forced = area.width() - right_width - wide < LEAST_PAGE;
+    let left_width = if forced || cx.state.session.preferences.narrow_library { sidebar::NARROW } else { wide };
+    let (left, right) = (area.left() + left_width, area.right() - right_width);
     let column = |ui: &mut Ui, rect: Rect, salt: &str| {
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(salt));
         child.set_clip_rect(rect);
         child
     };
-    deck.ui(&mut column(ui, area.with_max_x(left), "platine"), cx);
+    let route = history.current().route.clone();
+    parts.sidebar.ui(&mut column(ui, area.with_max_x(left), "bibliothèque"), cx, &route, forced);
     let middle = Rect::from_min_max(pos2(left, area.top()), pos2(right, area.bottom()));
     let page = middle.with_min_y(middle.top() + TOP);
     history.current().ui(&mut column(ui, page, "page"), cx);
     top_bar(&mut column(ui, middle.with_max_y(page.top()), "barre"), cx, history);
-    people.ui(&mut column(ui, area.with_min_x(right), "gens"), cx);
+    let panel = area.with_min_x(right);
+    match cx.side {
+        Some(Side::People) => parts.people.ui(&mut column(ui, panel, "gens"), cx),
+        Some(side) => parts.panels.ui(&mut column(ui, panel, "panneau"), cx, side),
+        None => {}
+    }
+    parts.bar.ui(&mut column(ui, window.with_min_y(area.bottom()), "lecteur"), cx, route == Route::Lyrics);
 }
 
 fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
@@ -182,55 +321,62 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
     {
         cx.asks.push(Ask::Forward);
     }
-    let settings = history.current().route == Route::Settings;
-    if IconButton::new(icons::SETTINGS, "Réglages")
-        .lit(settings, MUSIC)
-        .show(ui, pos2(area.right() - 38.0, y), id.with("reglages"))
+    let home = history.current().route == Route::Home;
+    if IconButton::new(icons::HOUSE, "Accueil")
+        .size(20.0)
+        .lit(home, TEXT)
+        .show(ui, pos2(area.left() + 108.0, y), id.with("accueil"))
         .clicked()
     {
+        cx.go(Route::Home);
+    }
+
+    let mut x = area.right() - 34.0;
+    let settings = history.current().route == Route::Settings;
+    if IconButton::new(icons::SETTINGS, "Réglages").lit(settings, MUSIC).show(ui, pos2(x, y), id.with("reglages")).clicked() {
         cx.go(Route::Settings);
     }
-
-    let mut x = area.left() + 92.0;
-    let compact = area.width() < COMPACT;
-    for (route, icon, label) in LINKS {
-        let current = history.current().route == route;
-        let live = route == Route::Jam && cx.state.social.jam.is_some();
-        let galley = if compact {
-            ui.painter().layout_no_wrap(icon.to_string(), theme::icon(18.0), TEXT)
-        } else {
-            ui.painter().layout_no_wrap(label.to_owned(), strong(14.5), TEXT)
-        };
-        let pad = if compact { 18.0 } else { 22.0 };
-        let rect = Rect::from_min_size(pos2(x, y - 17.0), vec2(galley.size().x + pad + if live { 13.0 } else { 0.0 }, 34.0));
-        let response = ui.interact(rect, id.with(label), Sense::click());
-        response.widget_info(|| WidgetInfo::selected(Role::Button, true, current, label));
-        let lit = ui.ctx().animate_bool_with_time(response.id.with("actif"), current || response.hovered(), theme::QUICK);
-        let fill = ui.ctx().animate_bool_with_time(response.id.with("fond"), current, theme::QUICK);
-        ui.painter().rect_filled(rect, 17, RAISED.gamma_multiply(fill));
-        let at = pos2(rect.left() + pad / 2.0, y - galley.size().y / 2.0);
-        if live {
-            ui.painter().circle_filled(pos2(rect.right() - pad / 2.0 - 3.0, y + 1.0), 3.5, PEOPLE);
-        }
-        ui.painter().galley_with_override_text_color(at, galley, mix(SOFT, TEXT, lit));
-        widgets::focus_ring(ui, &response, rect, 17);
-        let response = response.on_hover_cursor(CursorIcon::PointingHand);
-        if response.clicked() {
-            cx.go(route);
-        }
-        if compact {
-            response.on_hover_text(label);
-        }
-        x = rect.right() + 2.0;
+    x -= 36.0;
+    let people = cx.side == Some(Side::People);
+    let friends = pos2(x, y);
+    if IconButton::new(icons::USERS_ROUND, "Amis").size(20.0).lit(people, PEOPLE).show(ui, friends, id.with("amis")).clicked() {
+        cx.asks.push(Ask::Side(Side::People));
+    }
+    // La liste ouverte montre déjà qui a écrit.
+    let waiting = cx.state.social.unread() + u32::try_from(cx.state.social.incoming.len()).unwrap_or(0);
+    if waiting > 0 && !people {
+        let dot = friends + vec2(11.0, -10.0);
+        ui.painter().circle_filled(dot, 8.5, PEOPLE);
+        ui.painter().text(dot, Align2::CENTER_CENTER, waiting.min(9), strong(11.0), ON_MUSIC);
+    }
+    x -= 36.0;
+    let jam = cx.state.social.jam.is_some();
+    let on = jam || history.current().route == Route::Jam;
+    if IconButton::new(icons::HEADPHONES, "Jam").size(20.0).lit(on, PEOPLE).show(ui, pos2(x, y), id.with("jam")).clicked() {
+        cx.go(Route::Jam);
     }
 
-    let end = area.right() - 64.0;
-    let start = (end - 280.0).max(x + 10.0);
-    if end - start > 120.0 {
-        search_field(ui, cx, history, Rect::from_min_max(pos2(start, y - 18.0), pos2(end, y + 18.0)));
-    } else if IconButton::new(icons::SEARCH, "Rechercher").show(ui, pos2(end - 14.0, y), id.with("chercher")).clicked() {
-        cx.go(Route::Search);
-    }
+    let (start, end) = (area.left() + 136.0, x - 28.0);
+    let width = (end - start).min(460.0);
+    // Au milieu quand la place le permet, comme on s'attend à la trouver.
+    let left = (area.center().x - width / 2.0).clamp(start, end - width);
+    search_field(ui, cx, history, Rect::from_min_size(pos2(left, y - 19.0), vec2(width, 38.0)));
+}
+
+/// Les titres tenus à la souris suivent le pointeur.
+fn dragged(ctx: &Context) {
+    let Some(held) = DragAndDrop::payload::<Dragged>(ctx) else { return };
+    let Some(pointer) = ctx.input(|input| input.pointer.interact_pos()) else { return };
+    let text = match &*held.tracks {
+        [track] => track.name.clone(),
+        tracks => count(tracks.len(), "titre"),
+    };
+    Area::new(Id::unique("déplacement")).order(Order::Tooltip).interactable(false).fixed_pos(pointer + vec2(14.0, 10.0)).show(ctx, |ui| {
+        let galley = widgets::line(ui, &text, strong(13.5), ON_MUSIC, 220.0);
+        let (_, rect) = ui.allocate_space(galley.size() + vec2(24.0, 14.0));
+        ui.painter().rect_filled(rect, 14, MUSIC);
+        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ON_MUSIC);
+    });
 }
 
 fn search_id() -> Id {
@@ -251,7 +397,7 @@ fn search_field(ui: &mut Ui, cx: &mut Cx, history: &mut History, rect: Rect) {
         .font(body(14.0))
         .desired_width(f32::INFINITY)
         .align(egui::Align2::LEFT_CENTER)
-        .hint_text(egui::RichText::new("Rechercher").color(SOFT.gamma_multiply(0.8)));
+        .hint_text(egui::RichText::new("Que veux-tu écouter ?").color(SOFT.gamma_multiply(0.8)));
     let response = ui.put(Rect::from_min_max(pos2(rect.left() + 36.0, rect.top() + 4.0), rect.max - vec2(14.0, 4.0)), edit);
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::TextInput, true, "Rechercher");
@@ -264,22 +410,51 @@ fn search_field(ui: &mut Ui, cx: &mut Cx, history: &mut History, rect: Rect) {
     }
 }
 
-fn shortcuts(ctx: &Context, cx: &mut Cx, in_thread: bool) {
+fn shortcuts(ctx: &Context, cx: &mut Cx, bar: &mut Bar, in_thread: bool, mode: Mode) {
+    const LIKE: Modifiers = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
     let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|input| input.consume_key(modifiers, key));
-    if pressed(Modifiers::COMMAND, Key::K) || pressed(Modifiers::COMMAND, Key::F) {
-        cx.go(Route::Search);
-        ctx.memory_mut(|memory| memory.request_focus(search_id()));
+    let switch = |wanted: Mode| Ask::Mode(if mode == wanted { Mode::Window } else { wanted });
+    if pressed(Modifiers::NONE, Key::F11) {
+        cx.asks.push(switch(Mode::FullScreen));
     }
-    let clicked = |button| ctx.input(|input| input.pointer.button_pressed(button));
-    if pressed(Modifiers::ALT, Key::ArrowLeft) || clicked(PointerButton::Extra1) {
-        cx.asks.push(Ask::Back);
+    if pressed(Modifiers::COMMAND, Key::M) {
+        cx.asks.push(switch(Mode::Mini));
     }
-    if pressed(Modifiers::ALT, Key::ArrowRight) || clicked(PointerButton::Extra2) {
-        cx.asks.push(Ask::Forward);
+    if mode == Mode::Window {
+        if pressed(Modifiers::COMMAND, Key::K) || pressed(Modifiers::COMMAND, Key::F) || pressed(Modifiers::COMMAND, Key::L) {
+            cx.go(Route::Search);
+            ctx.memory_mut(|memory| memory.request_focus(search_id()));
+        }
+        let clicked = |button| ctx.input(|input| input.pointer.button_pressed(button));
+        if pressed(Modifiers::ALT, Key::ArrowLeft) || clicked(PointerButton::Extra1) {
+            cx.asks.push(Ask::Back);
+        }
+        if pressed(Modifiers::ALT, Key::ArrowRight) || clicked(PointerButton::Extra2) {
+            cx.asks.push(Ask::Forward);
+        }
+        if pressed(LIKE, Key::Q) {
+            cx.asks.push(Ask::Side(Side::Queue));
+        }
+        if pressed(LIKE, Key::H) {
+            cx.go(Route::Home);
+        }
+        if pressed(Modifiers::COMMAND, Key::N) {
+            cx.open(Dialog::NewPlaylist(String::new()));
+        }
+        if pressed(Modifiers::COMMAND, Key::Slash) {
+            cx.open(Dialog::Shortcuts);
+        }
     }
     // Le reste gênerait la frappe.
     if ctx.memory(|memory| memory.focused().is_some()) || egui::Popup::is_any_open(ctx) {
         return;
+    }
+    let state = Arc::clone(&cx.state);
+    let player = &state.player;
+    if pressed(LIKE, Key::B)
+        && let Some(track) = &player.track
+    {
+        cx.send(Command::Save { uri: track.uri.clone(), name: track.name.clone(), saved: player.saved != Some(true) });
     }
     if pressed(Modifiers::NONE, Key::Space) {
         cx.send(Command::Toggle);
@@ -290,12 +465,35 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, in_thread: bool) {
     if pressed(Modifiers::COMMAND, Key::ArrowLeft) {
         cx.send(Command::Previous);
     }
+    let position = player.position_at(std::time::Instant::now());
+    if pressed(Modifiers::SHIFT, Key::ArrowRight) {
+        cx.send(Command::Seek((position + SEEK_STEP).min(player.duration)));
+    }
+    if pressed(Modifiers::SHIFT, Key::ArrowLeft) {
+        cx.send(Command::Seek(position.saturating_sub(SEEK_STEP)));
+    }
+    let alone = state.social.jam.is_none();
+    if pressed(Modifiers::COMMAND, Key::S) && alone {
+        cx.send(Command::Shuffle);
+    }
+    if pressed(Modifiers::COMMAND, Key::R) && alone {
+        cx.send(Command::Repeat);
+    }
+    if pressed(Modifiers::NONE, Key::M) {
+        bar.volume.toggle(cx);
+    }
     for (key, step) in [(Key::ArrowUp, VOLUME_STEP), (Key::ArrowDown, -VOLUME_STEP)] {
-        if pressed(Modifiers::COMMAND, key) {
-            cx.send(Command::Volume(cx.state.player.volume + step));
+        if pressed(Modifiers::COMMAND, key)
+            && let Some(volume) = state.volume()
+        {
+            cx.send(Command::Volume(volume + step));
         }
     }
-    if in_thread && pressed(Modifiers::NONE, Key::Escape) {
-        cx.asks.push(Ask::Thread(None));
+    if pressed(Modifiers::NONE, Key::Escape) {
+        if mode == Mode::FullScreen {
+            cx.asks.push(Ask::Mode(Mode::Window));
+        } else if in_thread && cx.side == Some(Side::People) {
+            cx.asks.push(Ask::Thread(None));
+        }
     }
 }

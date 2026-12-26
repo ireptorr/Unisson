@@ -7,8 +7,9 @@ use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{self, IconData, ViewportBuilder};
 use tracing_subscriber::EnvFilter;
-use unisson_app::App;
 use unisson_app::player_view::PlayerView;
+use unisson_app::taskbar::Taskbar;
+use unisson_app::{App, LEAST_WINDOW, USUAL_WINDOW};
 use unisson_core::{Command, Config, Core, focus_running};
 
 struct Window {
@@ -69,11 +70,15 @@ fn run() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     // Le cœur démarre avant la fenêtre : il la réveillera dès qu'elle existera.
     let window = Arc::new(OnceLock::<egui::Context>::new());
+    let taskbar = Arc::new(OnceLock::<Taskbar>::new());
     let wake = {
-        let window = Arc::clone(&window);
+        let (window, taskbar) = (Arc::clone(&window), Arc::clone(&taskbar));
         Arc::new(move || {
             if let Some(ctx) = window.get() {
                 ctx.request_repaint();
+            }
+            if let Some(taskbar) = taskbar.get() {
+                taskbar.refresh();
             }
         })
     };
@@ -90,8 +95,8 @@ fn run() -> anyhow::Result<()> {
         viewport: ViewportBuilder::default()
             .with_title("Unisson")
             .with_app_id("unisson")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([940.0, 600.0])
+            .with_inner_size(USUAL_WINDOW)
+            .with_min_inner_size(LEAST_WINDOW)
             .with_icon(icon()),
         persistence_path: Some(data.join("fenetre.ron")),
         ..Default::default()
@@ -102,6 +107,10 @@ fn run() -> anyhow::Result<()> {
         if let Err(error) = &player {
             tracing::error!(%error, "vue du lecteur indisponible");
             core.send(Command::PlayerUnavailable);
+        }
+        match Taskbar::open(creation, core.remote_control()) {
+            Ok(buttons) => drop(taskbar.set(buttons)),
+            Err(error) => tracing::warn!(%error, "pas de boutons dans la barre des tâches"),
         }
         let app = App::new(&creation.egui_ctx, core);
         Ok(Box::new(Window { app, _player: player.ok() }) as Box<dyn eframe::App>)
