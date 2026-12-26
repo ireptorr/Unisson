@@ -17,7 +17,7 @@ use tokio::runtime::Runtime;
 use unisson_core::{Command, Config, Core, State};
 
 pub use player::FakePlayer;
-pub use spotify::{Spotify, uri};
+pub use spotify::{JAM_LINK, Spotify, uri};
 
 const PATIENCE: Duration = Duration::from_secs(12);
 static WORLDS: AtomicU32 = AtomicU32::new(0);
@@ -89,6 +89,7 @@ impl World {
             spotify_accounts: self.spotify.url.clone(),
             spotify_api: self.spotify.url.clone(),
             lyrics_api: self.spotify.url.clone(),
+            spotify_jams: Some(self.spotify.url.clone()),
             browser: |_| Ok(()),
         };
         let core = Core::start(config, Arc::new(|| {})).unwrap();
@@ -114,6 +115,15 @@ impl World {
         let state = page.split('&').find_map(|part| part.strip_prefix("state=")).unwrap().to_owned();
         let callback = format!("{}?code={}&state={state}", person.core.state().session.redirect, person.name);
         assert!(self.runtime.block_on(spotify::get(&callback)).contains("200"));
+    }
+
+    /// Accepte la seconde connexion, celle des Jams de Spotify.
+    pub fn approve_jams(&self, person: &Person) {
+        let ready = |state: &State| state.spotify_jam.login_page.is_some();
+        let page = person.wait("page de connexion des Jams", ready).spotify_jam.login_page.clone().unwrap();
+        let state = page.split('&').find_map(|part| part.strip_prefix("state=")).unwrap().to_owned();
+        let login = person.core.state().session.redirect.replace("/callback", "/login");
+        assert!(self.runtime.block_on(spotify::get(&format!("{login}?code={}&state={state}", person.name))).contains("200"));
     }
 
     pub fn befriend(&self, one: &Person, other: &Person) {

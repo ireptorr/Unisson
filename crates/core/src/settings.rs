@@ -17,6 +17,8 @@ pub struct Values {
     pub client_id: Option<String>,
     pub server: Option<String>,
     pub volume: Option<f32>,
+    /// Accord donné aux Jams de Spotify, après l'avertissement.
+    pub spotify_jams: bool,
 }
 
 pub struct Settings {

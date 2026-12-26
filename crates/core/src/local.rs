@@ -25,10 +25,13 @@ use crate::spotify::{Auth, Error};
 pub const FOCUS_PATH: &str = "/focus";
 /// Un site ne peut pas poser cet en-tête sans notre accord.
 pub const FOCUS_HEADER: &str = "x-unisson";
+/// Seul chemin de retour que Spotify accepte pour la connexion des Jams.
+pub const JAM_LOGIN_PATH: &str = "/login";
 const ORDERS: usize = 64;
 
 struct Local {
     auth: Arc<Auth>,
+    jam_auth: Arc<Auth>,
     inputs: mpsc::UnboundedSender<Input>,
     origin: String,
     key: String,
@@ -59,15 +62,23 @@ fn content_policy(origin: &str) -> String {
     .join("; ")
 }
 
-pub async fn serve(listener: TcpListener, origin: String, key: String, auth: Arc<Auth>, inputs: mpsc::UnboundedSender<Input>) {
+pub async fn serve(
+    listener: TcpListener,
+    origin: String,
+    key: String,
+    auth: Arc<Auth>,
+    jam_auth: Arc<Auth>,
+    inputs: mpsc::UnboundedSender<Input>,
+) {
     let policy = HeaderValue::from_str(&content_policy(&origin)).expect("politique écrite en ASCII");
-    let local = Arc::new(Local { auth, inputs, origin, key, policy });
+    let local = Arc::new(Local { auth, jam_auth, inputs, origin, key, policy });
     let script = || async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../page/player.js")) };
     let router = Router::new()
         .route("/player", get(|| async { Html(include_str!("../page/player.html")) }))
         .route("/player.js", get(script))
         .route("/player-socket", get(player_socket))
         .route("/callback", get(callback))
+        .route(JAM_LOGIN_PATH, get(jam_callback))
         .route(FOCUS_PATH, post(focus))
         .layer(middleware::from_fn_with_state(Arc::clone(&local), guard))
         .with_state(local);
@@ -105,13 +116,21 @@ struct Callback {
 }
 
 async fn callback(State(local): State<Arc<Local>>, Query(callback): Query<Callback>) -> Response {
+    finish_login(&local, &local.auth, callback, Input::LoggedIn).await
+}
+
+async fn jam_callback(State(local): State<Arc<Local>>, Query(callback): Query<Callback>) -> Response {
+    finish_login(&local, &local.jam_auth, callback, Input::SpotifyJamLoggedIn).await
+}
+
+async fn finish_login(local: &Local, auth: &Auth, callback: Callback, done: Input) -> Response {
     let outcome = match (callback.code, callback.state) {
-        (Some(code), Some(state)) => local.auth.finish(&code, &state).await,
+        (Some(code), Some(state)) => auth.finish(&code, &state).await,
         _ => Err(Error::Forbidden),
     };
     let (status, message) = match outcome {
         Ok(()) => {
-            local.tell(Input::LoggedIn);
+            local.tell(done);
             local.tell(Input::Focus);
             (StatusCode::OK, "Compte connecté. Tu peux fermer cet onglet et revenir dans Unisson.")
         }

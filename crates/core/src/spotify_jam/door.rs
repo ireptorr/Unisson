@@ -1,0 +1,107 @@
+//! Le transport vers les adresses internes : une session librespot, ou un faux Spotify en test.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use librespot_core::authentication::Credentials;
+use librespot_core::error::ErrorKind;
+use librespot_core::{Session, SessionConfig};
+use reqwest::Method;
+use serde::de::DeserializeOwned;
+
+use crate::spotify::{Auth, Error, Result};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+pub struct Door {
+    auth: Arc<Auth>,
+    http: reqwest::Client,
+    fake: Option<String>,
+    session: Option<Session>,
+}
+
+fn refused(error: &librespot_core::Error) -> Error {
+    match error.kind {
+        ErrorKind::NotFound => Error::NotFound,
+        ErrorKind::PermissionDenied => Error::Forbidden,
+        ErrorKind::Unauthenticated => Error::LoggedOut,
+        ErrorKind::ResourceExhausted => Error::RateLimited(60),
+        ErrorKind::InvalidArgument => Error::Unexpected(400),
+        _ => Error::Network(error.to_string()),
+    }
+}
+
+impl Door {
+    pub fn new(auth: Arc<Auth>, http: reqwest::Client, fake: Option<String>) -> Self {
+        Self { auth, http, fake, session: None }
+    }
+
+    pub fn close(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.shutdown();
+        }
+    }
+
+    pub async fn get<T: DeserializeOwned>(&mut self, path: &str) -> Result<T> {
+        read(path, &self.call(Method::GET, path).await?)
+    }
+
+    pub async fn post<T: DeserializeOwned>(&mut self, path: &str) -> Result<T> {
+        read(path, &self.call(Method::POST, path).await?)
+    }
+
+    /// Envoie sans attendre de contenu en retour.
+    pub async fn send(&mut self, path: &str) -> Result<()> {
+        self.call(Method::POST, path).await.map(drop)
+    }
+
+    async fn call(&mut self, method: Method, path: &str) -> Result<Vec<u8>> {
+        let work = async {
+            if let Some(fake) = &self.fake {
+                return self.call_fake(fake, method, path).await;
+            }
+            let session = self.session().await?;
+            let body = (method == Method::POST).then_some("{}");
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+            let answer = session.spclient().request_as_json(&method, path, Some(headers), body).await;
+            answer.map(|bytes| bytes.to_vec()).map_err(|error| {
+                tracing::warn!(%method, path = path.split('?').next(), %error, "adresse interne refusée");
+                refused(&error)
+            })
+        };
+        tokio::time::timeout(TIMEOUT, work).await.unwrap_or_else(|_| Err(Error::Network("délai dépassé".to_owned())))
+    }
+
+    async fn call_fake(&self, fake: &str, method: Method, path: &str) -> Result<Vec<u8>> {
+        let request = self.http.request(method, format!("{fake}{path}")).bearer_auth(self.auth.token().await?);
+        let response = request.send().await?;
+        match response.status().as_u16() {
+            200..300 => Ok(response.bytes().await?.to_vec()),
+            404 => Err(Error::NotFound),
+            status => Err(Error::Unexpected(status)),
+        }
+    }
+
+    async fn session(&mut self) -> Result<Session> {
+        if let Some(session) = self.session.as_ref().filter(|session| !session.is_invalid()) {
+            return Ok(session.clone());
+        }
+        let token = self.auth.token().await?;
+        let session = Session::new(SessionConfig::default(), None);
+        session.connect(Credentials::with_access_token(token), false).await.map_err(|error| {
+            tracing::warn!(%error, "session des Jams refusée");
+            refused(&error)
+        })?;
+        self.session = Some(session.clone());
+        Ok(session)
+    }
+}
+
+fn read<T: DeserializeOwned>(path: &str, bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes).map_err(|error| {
+        // Sans le contenu, qui nomme des gens.
+        tracing::warn!(path = path.split('?').next(), %error, "réponse interne illisible");
+        Error::Unexpected(200)
+    })
+}

@@ -9,12 +9,14 @@ use unisson_protocol::{Friend, JamState, Message, Profile, Track as Shared};
 use crate::player::Player;
 use crate::social::{Status, now_ms};
 use crate::spotify::model::{Named, Track};
+use crate::spotify_jam::SpotifyJam;
 
 #[derive(Debug, Clone, Default)]
 pub struct State {
     pub session: Session,
     pub player: Player,
     pub social: Social,
+    pub spotify_jam: SpotifyJam,
     pub notices: Vec<Notice>,
     /// Augmente quand une seconde instance demande la fenêtre.
     pub focus_requests: u64,

@@ -12,6 +12,8 @@ axum.workspace = true
 base64.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+# Seulement pour les Jams de Spotify. Avec `vergen` 9.1, sa construction échoue : garder 9.0.6 dans Cargo.lock.
+librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
 open = "5"
 reqwest.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

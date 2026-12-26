@@ -77,6 +77,8 @@ impl Settings {
             self.account(ui, cx);
         }
 
+        super::spotify_jam::settings(ui, cx);
+
         heading(ui, "À propos");
         let player = match cx.state.player.status {
             PlayerStatus::Ready => "prêt",
