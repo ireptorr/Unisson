@@ -22,9 +22,12 @@ use tokio::runtime::Runtime;
 use unisson_core::Updates;
 use unisson_release::{PACKAGE_PATH, RELEASE_PATH, Release, audience, fingerprint};
 
+/// La version en ligne et son fichier.
+type Shelf = Arc<Mutex<Option<(Release, Vec<u8>)>>>;
+
 pub struct Publisher {
     key: RsaPrivateKey,
-    shelf: Arc<Mutex<Option<(Release, Vec<u8>)>>>,
+    shelf: Shelf,
     url: String,
     _runtime: Runtime,
 }
@@ -55,7 +58,7 @@ impl Publisher {
         let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).unwrap();
         let public = json!({ "keys": [{ "kty": "RSA", "alg": "RS256", "kid": "essai",
             "n": encode(key.n().to_bytes_be()), "e": encode(key.e().to_bytes_be()) }] });
-        let shelf = Arc::new(Mutex::new(None::<(Release, Vec<u8>)>));
+        let shelf = Shelf::default();
         let (described, sent) = (Arc::clone(&shelf), Arc::clone(&shelf));
         let missing = || StatusCode::NOT_FOUND.into_response();
         let router = Router::new()
