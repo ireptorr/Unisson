@@ -1,0 +1,163 @@
+//! Prend la place de la page du lecteur : mêmes échanges, sans son.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use unisson_core::Core;
+
+use crate::Spotify;
+
+/// Délai entre l'ordre donné à Spotify et le son.
+const LOADING: Duration = Duration::from_millis(150);
+
+struct Playing {
+    tracks: Vec<Value>,
+    index: usize,
+    position: Duration,
+    at: Instant,
+    paused: bool,
+}
+
+impl Playing {
+    fn track(&self) -> &Value {
+        &self.tracks[self.index]
+    }
+
+    fn length(&self) -> Duration {
+        Duration::from_millis(self.track()["duration_ms"].as_u64().unwrap())
+    }
+
+    fn position(&self) -> Duration {
+        let elapsed = if self.paused { Duration::ZERO } else { self.at.elapsed() };
+        (self.position + elapsed).min(self.length())
+    }
+
+    fn event(&self) -> Value {
+        json!({ "event": "state", "state": {
+            "paused": self.paused, "position": self.position().as_millis(), "duration": self.length().as_millis(), "shuffle": false, "repeat_mode": 0,
+            "track_window": { "current_track": self.track() },
+        } })
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    playing: Mutex<Option<Playing>>,
+    page: Mutex<Option<mpsc::UnboundedSender<Value>>>,
+}
+
+impl Shared {
+    fn tell(&self, event: Value) {
+        if let Some(page) = &*self.page.lock().unwrap() {
+            let _ = page.send(event);
+        }
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Playing)) {
+        let event = {
+            let mut playing = self.playing.lock().unwrap();
+            let Some(playing) = playing.as_mut() else { return };
+            playing.position = playing.position();
+            playing.at = Instant::now();
+            change(playing);
+            playing.event()
+        };
+        self.tell(event);
+    }
+
+    fn step(&self, by: isize) {
+        self.change(|playing| {
+            playing.index = playing.index.saturating_add_signed(by).min(playing.tracks.len() - 1);
+            playing.position = Duration::ZERO;
+            playing.paused = false;
+        });
+    }
+}
+
+pub type Players = Arc<Mutex<HashMap<String, FakePlayer>>>;
+
+#[derive(Clone)]
+pub struct FakePlayer(Arc<Shared>);
+
+impl FakePlayer {
+    pub async fn attach(core: &Core, spotify: &Spotify, name: &str) -> Self {
+        let player = Self(Arc::default());
+        spotify.players.lock().unwrap().insert(name.to_owned(), player.clone());
+        let origin = core.player_page().trim_end_matches("/player").to_owned();
+        let address = format!("{}/player-socket?key={}", origin.replacen("http", "ws", 1), core.player_key());
+        let shared = Arc::clone(&player.0);
+        tokio::spawn(async move {
+            // La vraie page se reconnecte et se recharge de la même façon.
+            loop {
+                converse(&shared, &origin, &address).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        player
+    }
+
+    /// Ordre de lecture reçu par Spotify.
+    pub fn load(&self, tracks: Vec<Value>, index: usize, position: Duration) {
+        let shared = Arc::clone(&self.0);
+        tokio::spawn(async move {
+            tokio::time::sleep(LOADING).await;
+            let playing = Playing { tracks, index, position, at: Instant::now(), paused: false };
+            let event = playing.event();
+            *shared.playing.lock().unwrap() = Some(playing);
+            shared.tell(event);
+        });
+    }
+
+    /// Titre, position et pause de ce qui sort du lecteur.
+    pub fn sound(&self) -> Option<(String, Duration, bool)> {
+        let playing = self.0.playing.lock().unwrap();
+        playing.as_ref().map(|playing| (playing.track()["uri"].as_str().unwrap().to_owned(), playing.position(), playing.paused))
+    }
+
+    /// Touche pause du clavier : le lecteur l'apprend avant l'application.
+    pub fn media_key(&self) {
+        self.0.change(|playing| playing.paused = !playing.paused);
+    }
+}
+
+async fn converse(shared: &Shared, origin: &str, address: &str) {
+    let mut request = address.into_client_request().unwrap();
+    request.headers_mut().insert("origin", origin.parse().unwrap());
+    let Ok((mut socket, _)) = tokio_tungstenite::connect_async(request).await else { return };
+    let (page, mut events) = mpsc::unbounded_channel();
+    *shared.page.lock().unwrap() = Some(page);
+    loop {
+        tokio::select! {
+            Some(event) = events.recv() => {
+                if socket.send(Message::text(event.to_string())).await.is_err() {
+                    return;
+                }
+            }
+            order = socket.next() => {
+                let Some(Ok(Message::Text(text))) = order else { return };
+                let order: Value = serde_json::from_str(&text).unwrap();
+                match order["do"].as_str().unwrap() {
+                    "start" => shared.tell(json!({ "event": "token" })),
+                    "token" => shared.tell(json!({ "event": "ready", "device": "appareil" })),
+                    "pause" => shared.change(|playing| playing.paused = true),
+                    "resume" => shared.change(|playing| playing.paused = false),
+                    "seek" => shared.change(|playing| playing.position = Duration::from_millis(order["position"].as_u64().unwrap())),
+                    "next" => shared.step(1),
+                    "previous" => shared.step(-1),
+                    "volume" => {}
+                    "reset" => {
+                        *shared.playing.lock().unwrap() = None;
+                        return;
+                    }
+                    other => panic!("ordre inconnu : {other}"),
+                }
+            }
+        }
+    }
+}

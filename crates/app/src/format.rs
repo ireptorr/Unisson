@@ -1,0 +1,77 @@
+//! Durées, dates et nombres, à la française.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
+
+pub fn duration(value: Duration) -> String {
+    let seconds = value.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+}
+
+pub fn count(number: usize, word: &str) -> String {
+    format!("{number} {word}{}", if number > 1 { "s" } else { "" })
+}
+
+pub fn ago(at: u64, now: u64) -> String {
+    let minutes = now.saturating_sub(at) / 60_000;
+    match minutes {
+        0 => "À l'instant".to_owned(),
+        1..60 => format!("Il y a {minutes} min"),
+        60..1440 => format!("Il y a {} h", minutes / 60),
+        _ => format!("Il y a {} j", minutes / 1440),
+    }
+}
+
+fn local(at: u64) -> Option<DateTime<Local>> {
+    Local.timestamp_millis_opt(i64::try_from(at).ok()?).single()
+}
+
+pub fn clock(at: u64) -> String {
+    local(at).map_or_else(String::new, |time| format!("{:02}:{:02}", time.hour(), time.minute()))
+}
+
+pub fn date_of(at: u64) -> Option<NaiveDate> {
+    local(at).map(|time| time.date_naive())
+}
+
+pub fn day(date: NaiveDate, today: NaiveDate) -> String {
+    const MONTHS: [&str; 12] =
+        ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+    match (today - date).num_days() {
+        0 => return "Aujourd'hui".to_owned(),
+        1 => return "Hier".to_owned(),
+        _ => {}
+    }
+    let month = MONTHS[date.month0() as usize];
+    let day = if date.day() == 1 { "1er".to_owned() } else { date.day().to_string() };
+    if date.year() == today.year() { format!("{day} {month}") } else { format!("{day} {month} {}", date.year()) }
+}
+
+pub fn today() -> NaiveDate {
+    Local::now().date_naive()
+}
+
+pub fn greeting() -> &'static str {
+    if (5..18).contains(&Local::now().hour()) { "Bonjour" } else { "Bonsoir" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ecrit_durees_et_dates() {
+        assert_eq!(duration(Duration::from_secs(65)), "1:05");
+        assert_eq!(duration(Duration::from_secs(3725)), "1:02:05");
+        assert_eq!(ago(0, 59_000), "À l'instant");
+        assert_eq!(ago(0, 3 * 3_600_000), "Il y a 3 h");
+        let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let today = date(2026, 3, 2);
+        assert_eq!(day(date(2026, 3, 1), today), "Hier");
+        assert_eq!(day(date(2026, 1, 1), today), "1er janvier");
+        assert_eq!(day(date(2025, 8, 14), today), "14 août 2025");
+        assert_eq!((count(1, "titre"), count(3, "titre")), ("1 titre".into(), "3 titres".into()));
+    }
+}

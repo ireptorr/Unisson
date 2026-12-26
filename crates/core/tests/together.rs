@@ -1,0 +1,181 @@
+//! Deux personnes, chacune avec son cœur et son lecteur, à travers le vrai serveur d'amis.
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use testkit::{Person, World, uri};
+use unisson_core::model::Track;
+use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
+use unisson_core::{Command, LinkStatus, Remote};
+
+const SECOND: Duration = Duration::from_secs(1);
+
+fn ready<T>(remote: &Remote<T>) -> Arc<T> {
+    for _ in 0..600 {
+        if let Some(result) = remote.get() {
+            return result.unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("rien reçu");
+}
+
+fn liked(person: &Person) -> Arc<[Track]> {
+    ready(&person.core.fetch(|api| async move { api.liked(0).await })).items.as_slice().into()
+}
+
+fn play(person: &Person, tracks: &Arc<[Track]>, start: usize) {
+    person.core.send(Command::Play { tracks: Arc::clone(tracks), start, context: None });
+}
+
+fn noticed(person: &Person, text: &str) {
+    person.wait(text, |state| state.notices.iter().any(|notice| notice.text.contains(text)));
+}
+
+#[test]
+fn lit_la_musique_de_spotify() {
+    let world = World::new();
+    let lea = world.person("lea");
+    let tracks = liked(&lea);
+    assert_eq!((tracks.len(), tracks[0].name.as_str()), (50, "Nuit blanche"));
+
+    play(&lea, &tracks, 2);
+    lea.hears("le titre choisi", |playing, _, paused| playing == uri(2) && !paused);
+    lea.wait("état du lecteur", |state| {
+        state.player.is_current(&uri(2)) && !state.player.paused && !state.player.starting && state.player.saved == Some(false)
+    });
+    lea.core.send(Command::Next);
+    lea.hears("le suivant de la liste", |playing, _, _| playing == uri(3));
+
+    lea.core.send(Command::Seek(60 * SECOND));
+    lea.hears("la nouvelle position", |_, position, _| position >= 60 * SECOND);
+    lea.core.send(Command::Previous);
+    lea.hears("le début du même titre", |playing, position, _| playing == uri(3) && position < 2 * SECOND);
+    lea.core.send(Command::Toggle);
+    lea.hears("la pause", |_, _, paused| paused);
+
+    lea.core.send(Command::Save { uri: uri(3), name: "Marée haute".into(), saved: true });
+    noticed(&lea, "ajouté à ta bibliothèque");
+    assert_eq!(lea.core.state().player.saved, Some(true));
+
+    lea.core.send(Command::Logout);
+    lea.wait("déconnexion", |state| !state.session.logged_in && state.player.track.is_none() && state.social.me.is_none());
+}
+
+#[test]
+fn refuse_les_reglages_invalides() {
+    let world = World::new();
+    let nina = world.stranger("nina");
+    nina.core.send(Command::SetClientId("trop court".into()));
+    noticed(&nina, "32 caractères");
+    nina.core.send(Command::SetServer("http://exemple.fr".into()));
+    noticed(&nina, "https://");
+    assert!(nina.core.state().session.server.is_none());
+}
+
+#[test]
+fn les_amis_se_voient_et_s_ecrivent() {
+    let mut world = World::new();
+    let (lea, tom) = (world.person("lea"), world.person("tom"));
+    world.befriend(&lea, &tom);
+    let tracks = liked(&lea);
+
+    play(&lea, &tracks, 4);
+    let state = tom.wait("activité de Léa", |state| state.social.friends[0].activity.as_ref().is_some_and(|activity| activity.playing));
+    assert_eq!(state.social.friends[0].activity.as_ref().unwrap().track.uri, uri(4));
+
+    let hello = MessageBody::Text { text: "Écoute ça".into() };
+    lea.social(ClientMessage::SendMessage { to: tom.id(), body: hello });
+    lea.core.send(Command::ShareTrack { friend: tom.id(), track: tracks[4].clone() });
+    tom.wait("deux non lus", |state| state.social.unread() == 2);
+    noticed(&tom, "lea : t'envoie « Fenêtre ouverte »");
+    tom.core.send(Command::Reading(Some(lea.id())));
+    let state = tom.wait("conversation lue", |state| {
+        state.social.unread() == 0 && state.social.threads.get(&lea.id()).is_some_and(|thread| thread.messages.len() == 2)
+    });
+    assert!(matches!(&state.social.threads[&lea.id()].messages[1].body, MessageBody::Track { track } if track.uri == uri(4)));
+
+    // Une panne du serveur ne coupe pas la musique, et tout revient ensuite.
+    world.stop_server();
+    tom.wait("coupure vue", |state| state.social.status == LinkStatus::Connecting && state.social.me.is_some());
+    tom.core.send(Command::ShareTrack { friend: lea.id(), track: tracks[0].clone() });
+    noticed(&tom, "hors ligne");
+    lea.hears("la musique continue", |_, _, paused| !paused);
+    world.restart_server();
+    tom.wait("retour", |state| {
+        state.social.status == LinkStatus::Online && state.social.friends.iter().any(|friend| friend.online && friend.activity.is_some())
+    });
+
+    tom.social(ClientMessage::DeleteAccount);
+    lea.wait("ami disparu", |state| state.social.friends.is_empty() && state.social.conversations.is_empty());
+}
+
+#[test]
+fn un_jam_garde_tout_le_monde_au_meme_endroit() {
+    let world = World::new();
+    let (lea, tom) = (world.person("lea"), world.person("tom"));
+    world.befriend(&lea, &tom);
+    let tracks = liked(&lea);
+    let together = |what: &str, wanted: &str| {
+        for person in [&lea, &tom] {
+            person.hears(what, |playing, _, paused| playing == wanted && !paused);
+        }
+        lea.hears("la même position que Tom", |playing, position, _| {
+            tom.player
+                .sound()
+                .is_some_and(|(other, elsewhere, _)| other == playing && position.abs_diff(elsewhere) < Duration::from_millis(700))
+        });
+    };
+
+    play(&lea, &tracks, 3);
+    lea.hears("un titre", |playing, _, _| playing == uri(3));
+    lea.wait("titre connu", |state| state.player.is_current(&uri(3)));
+    lea.core.send(Command::Seek(40 * SECOND));
+    lea.core.send(Command::CreateJam);
+    lea.wait("jam ouvert", |state| state.social.jam.is_some());
+    lea.core.send(Command::InviteToJam(tom.id()));
+    let state = tom.wait("invitation", |state| state.social.conversations.contains_key(&lea.id()));
+    let MessageBody::JamInvite { code } = state.social.conversations[&lea.id()].last.body.clone() else { panic!("pas une invitation") };
+    tom.social(ClientMessage::JoinJam { code });
+    together("le titre de Léa", &uri(3));
+    noticed(&lea, "tom a rejoint le jam");
+    tom.hears("le milieu du titre", |_, position, _| position >= 40 * SECOND);
+
+    lea.core.send(Command::Seek(90 * SECOND));
+    tom.hears("le saut", |_, position, _| position >= 90 * SECOND);
+
+    // La file avance toute seule : le titre 1 ne dure que quatre secondes.
+    lea.core.send(Command::PlayAll { tracks: Arc::from([tracks[1].clone(), tracks[5].clone()]), context: None });
+    together("la file lancée", &uri(1));
+    tom.core.send(Command::Enqueue(tracks[6].clone()));
+    lea.wait("ajout de Tom", |state| {
+        state.social.jam.as_ref().is_some_and(|jam| jam.queue.last().is_some_and(|entry| entry.added_by == tom.id()))
+    });
+    together("l'enchaînement", &uri(5));
+
+    // Avec la main, une touche média vaut pour tous.
+    lea.core.send(Command::Jam(JamAction::GuestsControl { enabled: true }));
+    tom.wait("droits donnés", |state| state.social.may_control());
+    std::thread::sleep(Duration::from_millis(600));
+    tom.player.media_key();
+    lea.hears("la pause de Tom", |_, _, paused| paused);
+    lea.core.send(Command::Toggle);
+    together("la reprise", &uri(5));
+
+    // Invité sans la main : il se met en pause pour lui seul, puis revient.
+    lea.core.send(Command::Jam(JamAction::GuestsControl { enabled: false }));
+    tom.wait("droits retirés", |state| !state.social.may_control());
+    tom.core.send(Command::Next);
+    noticed(&tom, "Seul l'hôte");
+    tom.core.send(Command::Toggle);
+    tom.hears("sa pause", |_, _, paused| paused);
+    tom.wait("détaché", |state| state.social.detached);
+    lea.hears("la suite sans Tom", |_, _, paused| !paused);
+    tom.core.send(Command::Toggle);
+    together("le retour de Tom", &uri(5));
+
+    lea.social(ClientMessage::LeaveJam);
+    tom.wait("devient hôte", |state| state.social.is_host());
+    noticed(&tom, "hôte du jam");
+}

@@ -1,0 +1,113 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use anyhow::Context as _;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+const FILE: &str = "settings.json";
+const CLIENT_ID_CHARS: usize = 32;
+/// Fournis à la compilation pour distribuer un exécutable prêt à l'emploi à ses amis.
+const BUILT_IN_CLIENT_ID: Option<&str> = option_env!("UNISSON_CLIENT_ID");
+const BUILT_IN_SERVER: Option<&str> = option_env!("UNISSON_SERVER");
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Values {
+    pub client_id: Option<String>,
+    pub server: Option<String>,
+    pub volume: Option<f32>,
+}
+
+pub struct Settings {
+    file: PathBuf,
+    values: Mutex<Values>,
+}
+
+pub fn data_dir() -> anyhow::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("UNISSON_DATA") {
+        return Ok(dir.into());
+    }
+    let from = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        from("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        from("HOME").map(|home| home.join("Library/Application Support"))
+    } else {
+        from("XDG_DATA_HOME").or_else(|| from("HOME").map(|home| home.join(".local/share")))
+    };
+    Ok(base.context("dossier personnel introuvable")?.join("Unisson"))
+}
+
+impl Settings {
+    pub fn load(dir: &Path) -> Self {
+        let file = dir.join(FILE);
+        let mut values: Values = match std::fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                tracing::warn!(%error, "réglages illisibles, valeurs par défaut");
+                Values::default()
+            }),
+            Err(_) => Values::default(),
+        };
+        let built_in = |value: Option<&str>| value.filter(|value| !value.is_empty()).map(str::to_owned);
+        values.client_id = values.client_id.or_else(|| built_in(BUILT_IN_CLIENT_ID));
+        values.server = values.server.or_else(|| built_in(BUILT_IN_SERVER));
+        Self { file, values: Mutex::new(values) }
+    }
+
+    pub fn get(&self) -> Values {
+        self.values.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn update(&self, change: impl FnOnce(&mut Values)) -> std::io::Result<()> {
+        let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = values.clone();
+        change(&mut next);
+        // Écrit à côté puis renommé : une coupure ne laisse jamais un fichier à moitié écrit.
+        let draft = self.file.with_extension("json.new");
+        std::fs::write(&draft, serde_json::to_vec_pretty(&next)?)?;
+        std::fs::rename(&draft, &self.file)?;
+        *values = next;
+        Ok(())
+    }
+}
+
+pub fn is_client_id(text: &str) -> bool {
+    text.len() == CLIENT_ID_CHARS && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Adresse du serveur social, sans barre finale. Le jeton Spotify y transite :
+/// `http` n'est accepté que vers cet ordinateur.
+pub fn normalize_server(text: &str) -> Option<String> {
+    let text = text.trim();
+    let url = Url::parse(text).or_else(|_| Url::parse(&format!("https://{text}"))).ok()?;
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    let allowed = url.scheme() == "https" || (url.scheme() == "http" && local);
+    (allowed && url.has_host() && url.username().is_empty() && url.password().is_none()).then(|| url.origin().ascii_serialization())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_serveur_doit_etre_chiffre_sauf_en_local() {
+        assert_eq!(normalize_server(" https://amis.example.fr/ ").as_deref(), Some("https://amis.example.fr"));
+        assert_eq!(normalize_server("amis.example.fr").as_deref(), Some("https://amis.example.fr"));
+        assert_eq!(normalize_server("http://127.0.0.1:8975").as_deref(), Some("http://127.0.0.1:8975"));
+        for refused in ["http://amis.example.fr", "ftp://a.fr", "https://user:mdp@a.fr", ""] {
+            assert_eq!(normalize_server(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn les_reglages_survivent_au_redemarrage() {
+        let dir = std::env::temp_dir().join(format!("unisson-{}", crate::random::secret()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Settings::load(&dir).update(|values| values.server = Some("https://a.fr".into())).unwrap();
+        assert_eq!(Settings::load(&dir).get().server.as_deref(), Some("https://a.fr"));
+        std::fs::write(dir.join(FILE), "{cassé").unwrap();
+        assert_eq!(Settings::load(&dir).get().client_id, BUILT_IN_CLIENT_ID.map(str::to_owned));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
