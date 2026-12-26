@@ -1,23 +1,39 @@
 //! Boîtes de choix, une à la fois.
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Id, Modal, Rect, RichText, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
-use unisson_core::model::{Card, Page, Track};
+use unisson_core::model::{Card, Playlist, PlaylistEdit, Track};
 use unisson_core::{Command, Remote};
 use unisson_protocol::ClientMessage;
 
+use crate::cover::CoverPicker;
 use crate::cx::Cx;
 use crate::pictures::Size;
-use crate::theme::{LINE, RAISED, SOFT, TEXT, body, title};
-use crate::widgets::{self, Tone, button, button_enabled, loaded, paint_line, text_field};
+use crate::theme::{LINE, RAISED, SOFT, TEXT, body, strong, title};
+use crate::widgets::{self, Tone, button, button_enabled, checkbox, loaded, paint_line, text_field};
 
 const WIDTH: f32 = 380.0;
 const ROW: f32 = 52.0;
 
 pub enum Dialog {
     AddFriend(String),
-    PickPlaylist { track: Track, name: String, playlists: Remote<Page<Card>> },
+    PickPlaylist { tracks: Arc<[Track]>, name: String, playlists: Remote<Vec<Card>> },
+    NewPlaylist(String),
+    EditPlaylist(Box<Editing>),
+    Shortcuts,
     PickFriend(Purpose),
     Confirm { title: String, text: &'static str, action: &'static str, command: Command },
+}
+
+/// Playlist en cours de modification.
+pub struct Editing {
+    playlist: Playlist,
+    name: String,
+    description: String,
+    public: bool,
+    collaborative: bool,
+    cover: CoverPicker,
 }
 
 pub enum Purpose {
@@ -41,14 +57,37 @@ pub fn code_form(ui: &mut Ui, text: &mut String, label: &str, action: &str) -> O
 }
 
 impl Dialog {
-    pub fn pick_playlist(cx: &Cx, track: Track) -> Self {
-        Self::PickPlaylist { track, name: String::new(), playlists: cx.core.fetch(|api| async move { api.playlists(0).await }) }
+    pub fn pick_playlist(cx: &Cx, tracks: Arc<[Track]>) -> Self {
+        Self::PickPlaylist { tracks, name: String::new(), playlists: cx.core.fetch(|api| async move { api.editable_playlists().await }) }
+    }
+
+    pub fn edit_playlist(playlist: &Playlist) -> Self {
+        Self::EditPlaylist(Box::new(Editing {
+            name: playlist.card.name.clone(),
+            description: playlist.description.clone(),
+            public: playlist.public,
+            collaborative: playlist.collaborative,
+            playlist: playlist.clone(),
+            cover: CoverPicker::default(),
+        }))
+    }
+
+    pub fn forget_playlist(card: &Card, command: Command) -> Self {
+        Self::Confirm {
+            title: format!("Retirer « {} » ?", card.name),
+            text: "Si c'est ta playlist, elle est supprimée. Spotify permet de la récupérer pendant 90 jours, depuis la page de ton compte.",
+            action: "Retirer",
+            command,
+        }
     }
 
     fn title(&self) -> &str {
         match self {
             Self::AddFriend(_) => "Ajouter un ami",
             Self::PickPlaylist { .. } => "Ajouter à une playlist",
+            Self::NewPlaylist(_) => "Nouvelle playlist",
+            Self::EditPlaylist(_) => "Modifier la playlist",
+            Self::Shortcuts => "Raccourcis clavier",
             Self::PickFriend(Purpose::Share(_)) => "Envoyer à un ami",
             Self::PickFriend(Purpose::Jam) => "Inviter au jam",
             Self::Confirm { title, .. } => title,
@@ -85,35 +124,56 @@ impl Dialog {
                 }
                 sent
             }
-            Self::PickPlaylist { track, name, playlists } => {
+            Self::NewPlaylist(name) => {
+                let mut done = false;
+                widgets::bar(ui, |ui| {
+                    let (field, entered) = text_field(ui, name, "Nom de la playlist", "Ma playlist", 270.0);
+                    if name.is_empty() && !field.has_focus() {
+                        field.request_focus();
+                    }
+                    let ready = !name.trim().is_empty();
+                    if (button_enabled(ui, "Créer", Tone::Main, ready).clicked() || entered) && ready {
+                        cx.send(Command::CreatePlaylist { name: name.clone(), tracks: Arc::from([]) });
+                        done = true;
+                    }
+                });
+                done
+            }
+            Self::EditPlaylist(editing) => editing.ui(ui, cx),
+            Self::Shortcuts => {
+                shortcuts(ui);
+                ui.add_space(8.0);
+                button(ui, "Fermer", Tone::Quiet).clicked()
+            }
+            Self::PickPlaylist { tracks, name, playlists } => {
                 let mut done = false;
                 widgets::bar(ui, |ui| {
                     let (_, entered) = text_field(ui, name, "Nom de la nouvelle playlist", "Nouvelle playlist", 260.0);
                     let ready = !name.trim().is_empty();
                     if (button_enabled(ui, "Créer", Tone::Main, ready).clicked() || entered) && ready {
-                        cx.send(Command::CreatePlaylist { name: name.clone(), track: track.clone() });
+                        cx.send(Command::CreatePlaylist { name: name.clone(), tracks: Arc::clone(tracks) });
                         done = true;
                     }
                 });
                 ui.add_space(6.0);
-                let retry = loaded(ui, playlists, |ui, page| {
-                    if let Some(index) = pick(ui, page.items.len(), |ui, index, rect| {
-                        let playlist = &page.items[index];
+                let retry = loaded(ui, playlists, |ui, playlists| {
+                    if let Some(index) = pick(ui, playlists.len(), |ui, index, rect| {
+                        let playlist = &playlists[index];
                         let art = Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(38.0, 38.0));
                         widgets::cover(ui, cx, art, playlist.image.as_deref(), Size::Small, 6.0);
                         playlist.name.clone()
                     }) {
-                        let playlist = &page.items[index];
+                        let playlist = &playlists[index];
                         cx.send(Command::AddToPlaylist {
                             playlist: playlist.id.clone(),
                             playlist_name: playlist.name.clone(),
-                            track: track.clone(),
+                            tracks: Arc::clone(tracks),
                         });
                         done = true;
                     }
                 });
                 if retry {
-                    *self = Self::pick_playlist(cx, track.clone());
+                    *self = Self::pick_playlist(cx, Arc::clone(tracks));
                 }
                 done
             }
@@ -151,6 +211,84 @@ impl Dialog {
             }
         }
     }
+}
+
+impl Editing {
+    fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) -> bool {
+        let id = self.playlist.card.id.clone();
+        ui.horizontal(|ui| {
+            let (_, art) = ui.allocate_space(vec2(112.0, 112.0));
+            widgets::cover(ui, cx, art, self.playlist.card.image.as_deref(), Size::Medium, 10.0);
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
+                if let Some(jpeg) = self.cover.ui(ui) {
+                    cx.send(Command::SetPlaylistCover { playlist: id.clone(), jpeg });
+                }
+            });
+        });
+        ui.add_space(8.0);
+        text_field(ui, &mut self.name, "Nom", "Nom de la playlist", WIDTH);
+        text_field(ui, &mut self.description, "Description", "Description, si tu veux", WIDTH);
+        ui.add_space(4.0);
+        // Spotify n'accepte de collaborateurs que sur une playlist privée.
+        if checkbox(ui, self.public, "Visible sur ton profil") {
+            self.public = !self.public;
+            self.collaborative &= !self.public;
+        }
+        if checkbox(ui, self.collaborative, "Tes amis peuvent y ajouter des titres") {
+            self.collaborative = !self.collaborative;
+            self.public &= !self.collaborative;
+        }
+        ui.add_space(10.0);
+        let ready = !self.name.trim().is_empty();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            let saved = button_enabled(ui, "Enregistrer", Tone::Main, ready).clicked() && ready;
+            if saved {
+                let old = &self.playlist;
+                let edit = PlaylistEdit {
+                    name: (self.name != old.card.name).then(|| self.name.clone()),
+                    description: (self.description != old.description).then(|| self.description.clone()),
+                    public: (self.public != old.public).then_some(self.public),
+                    collaborative: (self.collaborative != old.collaborative).then_some(self.collaborative),
+                };
+                if edit != PlaylistEdit::default() {
+                    cx.send(Command::EditPlaylist { playlist: id, edit });
+                }
+            }
+            button(ui, "Annuler", Tone::Quiet).clicked() || saved
+        })
+        .inner
+    }
+}
+
+fn shortcuts(ui: &mut Ui) {
+    const KEYS: [(&str, &str); 17] = [
+        ("Espace", "Lecture ou pause"),
+        ("Ctrl + droite", "Titre suivant"),
+        ("Ctrl + gauche", "Titre précédent"),
+        ("Maj + droite ou gauche", "Avancer ou reculer de 5 s"),
+        ("Ctrl + haut ou bas", "Volume"),
+        ("M", "Couper le son"),
+        ("Ctrl + S", "Lecture aléatoire"),
+        ("Ctrl + R", "Répéter"),
+        ("Alt + Maj + B", "Liker le titre en cours"),
+        ("Ctrl + K", "Rechercher"),
+        ("Alt + gauche ou droite", "Page précédente ou suivante"),
+        ("Alt + Maj + Q", "File d'attente"),
+        ("Ctrl + N", "Nouvelle playlist"),
+        ("Ctrl + clic, Maj + clic", "Choisir plusieurs titres"),
+        ("Suppr", "Retirer de la playlist"),
+        ("Ctrl + M", "Mini-lecteur"),
+        ("F11", "Plein écran"),
+    ];
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (keys, action) in KEYS {
+            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 21.0));
+            paint_line(ui, rect.left_center(), keys, strong(13.5), TEXT, 170.0);
+            paint_line(ui, pos2(rect.left() + 180.0, rect.center().y), action, body(13.5), SOFT, rect.width() - 180.0);
+        }
+    });
 }
 
 /// Liste à choix unique. `draw` peint l'image d'une ligne et rend son nom.

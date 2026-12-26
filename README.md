@@ -8,7 +8,10 @@ Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour �
 
 ## Ce que fait l'application
 
-- **Musique** : playlists, titres likés, albums, artistes, recherche, file d'attente, paroles synchronisées.
+- **Musique** : bibliothèque à gauche, recherche complète (titres, artistes, albums, playlists, podcasts, livres audio), pages d'artiste avec discographie, nouveautés de tes artistes, titres et artistes les plus écoutés, paroles synchronisées.
+- **Playlists** : création, nom, description, image, choix de plusieurs titres, tri, filtre, et glisser-déposer pour ranger ou copier.
+- **Podcasts et livres audio** : reprise là où l'écoute s'est arrêtée, épisodes gardés.
+- **Lecteur** : file d'attente, historique, lecture aléatoire, répétition, minuteur de veille, autres appareils du compte, plein écran, mini-lecteur au-dessus des autres fenêtres, boutons dans l'aperçu de la barre des tâches.
 - **Jams** : jusqu'à 16 personnes entendent le même titre au même moment, chacune avec son compte. File commune, rôle d'hôte, contrôle ouvert à tous ou réservé à l'hôte.
 - **Amis** : ajout par code, titre en cours de chacun en direct, partage désactivable.
 - **Messages** : texte, titres à lire d'un clic, invitations à un jam.
@@ -19,38 +22,23 @@ Les jams, l'activité et les messages ne marchent qu'entre utilisateurs d'Unisso
 
 Il faut Windows 10 ou 11 et un compte **Spotify Premium**.
 
-1. Ouvre le [tableau de bord Spotify](https://developer.spotify.com/dashboard) et crée une application avec « Web API » et « Web Playback SDK » cochés.
-2. Ajoute-lui l'adresse de retour `http://127.0.0.1:8974/callback`.
-3. Lance `unisson.exe`, colle le Client ID et connecte-toi.
+1. Décompresse le dossier et lance `unisson.exe`.
+2. Connecte-toi avec Spotify.
 
-Pour tes amis, ajoute leur adresse e-mail Spotify dans « User Management » : ils utilisent le même Client ID. Spotify limite une application en développement à **cinq personnes**.
+C'est tout, si l'application a été [livrée déjà réglée](#livrer-une-version-déjà-réglée). Sinon, elle demande un Client ID au premier lancement.
 
 Le son demande Microsoft Edge WebView2, déjà présent sur Windows 11 et sur la plupart des Windows 10. Sinon, il s'installe [depuis le site de Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 Si quelque chose ne va pas, le journal du dernier lancement est dans `%LOCALAPPDATA%\Unisson\unisson.log`.
 
-### Le serveur d'amis
-
-Une seule personne du groupe l'héberge, les autres collent son adresse dans les réglages.
-
-**Pour essayer**, lance `unisson-server.exe` sur ton PC, puis donne-lui une adresse publique avec [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/) :
-
-```
-cloudflared tunnel --url http://localhost:8975
-```
-
-L'adresse `https://….trycloudflare.com` affichée est celle à donner. Elle change à chaque lancement.
-
-**Pour de bon**, sur n'importe quel hébergeur qui accepte un conteneur :
-
-```
-docker build -t unisson-server .
-docker run -d -p 8975:8975 -v unisson:/data unisson-server
-```
-
-Place-le derrière un proxy HTTPS : l'application refuse `http://` hors de ta propre machine. Toutes les données tiennent dans un fichier SQLite, `/data/unisson.db`.
-
 ### Livrer une version déjà réglée
+
+Une seule personne du groupe le fait, une fois.
+
+1. Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), crée une application avec « Web API » et « Web Playback SDK » cochés, et l'adresse de retour `http://127.0.0.1:8974/callback`.
+2. Dans « User Management », ajoute l'adresse e-mail Spotify de chaque ami. Spotify limite une application en développement à **toi et cinq autres personnes**.
+3. Mets le serveur d'amis en ligne (voir plus bas).
+4. Compile avec les deux valeurs :
 
 ```
 set UNISSON_CLIENT_ID=ton_client_id
@@ -58,7 +46,21 @@ set UNISSON_SERVER=https://amis.exemple.fr
 cargo build --release -p unisson
 ```
 
-Tes amis n'ont plus qu'à se connecter.
+`WebView2Loader.dll` doit rester à côté de `unisson.exe`.
+
+### Le serveur d'amis
+
+Le même serveur existe sous deux formes, avec les mêmes règles (`crates/social`) :
+
+- **Cloudflare Workers**, gratuit et sans machine à garder allumée : voir [crates/worker](crates/worker/README.md).
+- **N'importe où ailleurs**, dans un conteneur :
+
+```
+docker build -t unisson-server .
+docker run -d -p 8975:8975 -v unisson:/data unisson-server
+```
+
+Dans ce cas, place-le derrière un proxy HTTPS : l'application refuse `http://` hors de ta propre machine. Toutes les données tiennent dans un fichier SQLite, `/data/unisson.db`.
 
 ## Raccourcis
 
@@ -66,9 +68,13 @@ Tes amis n'ont plus qu'à se connecter.
 | --- | --- |
 | Espace | Lecture ou pause |
 | Ctrl + ← / → | Titre précédent ou suivant |
-| Ctrl + ↑ / ↓ | Volume |
+| Maj + ← / → | Reculer ou avancer de 5 s |
+| Ctrl + ↑ / ↓, M | Volume, couper le son |
+| Ctrl + S, Ctrl + R | Lecture aléatoire, répétition |
+| Alt + Maj + B | Liker le titre en cours |
 | Ctrl + K | Rechercher |
-| Alt + ← / → | Page précédente ou suivante |
+| Ctrl + M, F11 | Mini-lecteur, plein écran |
+| Ctrl + / | Toute la liste |
 
 Les touches média du clavier marchent aussi, même fenêtre réduite.
 
@@ -78,8 +84,11 @@ Les touches média du clavier marchent aussi, même fenêtre réduite.
 | --- | --- |
 | `crates/app` | L'interface, dessinée par la carte graphique avec [egui](https://github.com/emilk/egui) et wgpu |
 | `crates/core` | Spotify, lecture, amis et jams, sans aucune interface |
-| `crates/server` | Le serveur d'amis : axum et SQLite |
-| `crates/protocol` | Les messages échangés entre les deux |
+| `crates/windows` | Les boutons de la barre des tâches et le lancement au démarrage. Seule caisse où `unsafe` est permis |
+| `crates/social` | Les règles du serveur d'amis : comptes, messages, jams |
+| `crates/server` | Ce serveur pour une machine ordinaire : axum et SQLite |
+| `crates/worker` | Le même pour Cloudflare Workers |
+| `crates/protocol` | Les messages échangés avec le serveur |
 | `crates/testkit` | Un faux Spotify et de faux lecteurs pour les tests |
 
 **Une seule exception au « tout Rust »** : Spotify ne fournit son lecteur officiel que pour le web. Une vue invisible d'un pixel le charge, et [une page de moins de cent lignes](crates/core/page/player.js) relaie ses événements au cœur en Rust. Unisson ne télécharge aucun titre et ne contourne aucune protection.
@@ -96,6 +105,8 @@ cargo run -p unisson-server
 cargo run -p unisson
 ```
 
+`crates/windows` a un test à lancer sous Windows ou Wine : `cargo test -p unisson-windows`.
+
 Sous Linux, la vue du lecteur n'existe pas : le terminal affiche l'adresse à ouvrir dans Chrome pour avoir le son.
 
 `UNISSON_CAPTURES=dossier cargo test -p unisson` enregistre une image de chaque écran.
@@ -109,9 +120,11 @@ Sous Linux, la vue du lecteur n'existe pas : le terminal affiche l'adresse à ou
 
 ## Limites connues
 
-- Spotify ne donne aux applications tierces que le contenu de tes propres playlists. Les autres se lisent, mais leur liste reste cachée.
+- Spotify ne montre pas aux autres applications le contenu des playlists qu'il compose lui-même (Découvertes de la semaine, Daily Mix…). Elles se lisent quand même.
+- Il n'ouvre pas non plus ses recommandations, ses classements, ni l'activité des amis Spotify.
+- Des titres s'ajoutent à la file, mais Spotify ne permet ni de la réordonner ni d'en retirer. Dans un jam, la file est la nôtre et s'ouvre à tout.
 - L'usage doit rester personnel : les règles de Spotify interdisent tout service commercial bâti sur son lecteur, et elles ne tranchent pas clairement le cas de l'écoute synchronisée.
-- Pas d'égaliseur, de téléchargement ni d'extensions : le lecteur officiel n'en laisse pas la possibilité.
+- Pas de téléchargement, d'égaliseur, de fondu, de qualité au choix ni de vitesse de lecture : le lecteur officiel n'en laisse pas la possibilité.
 
 ## Remerciements
 

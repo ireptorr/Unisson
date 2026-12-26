@@ -17,7 +17,7 @@ use tokio::runtime::Runtime;
 use unisson_core::{Command, Config, Core, State};
 
 pub use player::FakePlayer;
-pub use spotify::{Spotify, uri};
+pub use spotify::{SPEAKER, Spotify, uri};
 
 const PATIENCE: Duration = Duration::from_secs(12);
 static WORLDS: AtomicU32 = AtomicU32::new(0);

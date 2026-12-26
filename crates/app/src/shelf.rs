@@ -1,0 +1,65 @@
+//! La bibliothèque, chargée en entier une fois : la colonne de gauche, l'accueil et la page
+//! Bibliothèque s'en servent sans rien redemander.
+
+use unisson_core::Core;
+use unisson_core::model::{Card, Kind};
+
+use crate::pages::Chunks;
+
+pub struct Shelf {
+    pub playlists: Chunks<Card>,
+    pub albums: Chunks<Card>,
+    pub artists: Chunks<Card>,
+    pub shows: Chunks<Card>,
+    pub books: Chunks<Card>,
+    seen: u64,
+}
+
+impl Shelf {
+    pub fn new(library: u64) -> Self {
+        Self {
+            playlists: Chunks::everything(),
+            albums: Chunks::everything(),
+            artists: Chunks::everything(),
+            shows: Chunks::everything(),
+            books: Chunks::everything(),
+            seen: library,
+        }
+    }
+
+    pub fn of(&self, kind: Kind) -> &Chunks<Card> {
+        match kind {
+            Kind::Playlist => &self.playlists,
+            Kind::Album => &self.albums,
+            Kind::Artist => &self.artists,
+            Kind::Show => &self.shows,
+            Kind::Book => &self.books,
+        }
+    }
+
+    pub fn retry(&mut self) {
+        for list in [&mut self.playlists, &mut self.albums, &mut self.artists, &mut self.shows, &mut self.books] {
+            list.failure = None;
+        }
+    }
+
+    /// Range ce qui est arrivé et demande la suite.
+    pub fn poll(&mut self, core: &Core, library: u64) {
+        if self.seen != library {
+            self.seen = library;
+            for list in [&mut self.playlists, &mut self.albums, &mut self.artists, &mut self.shows, &mut self.books] {
+                list.reload();
+            }
+        }
+        self.playlists.poll(|at| core.fetch(move |api| async move { api.playlists(at).await }));
+        self.albums.poll(|at| core.fetch(move |api| async move { api.albums(at).await }));
+        self.artists.poll(|_| core.fetch(|api| async move { api.artists().await }));
+        self.shows.poll(|at| core.fetch(move |api| async move { api.shows(at).await }));
+        self.books.poll(|at| core.fetch(move |api| async move { api.books(at).await }));
+    }
+
+    pub fn find(&self, uri: &str) -> Option<&Card> {
+        let lists = [&self.playlists, &self.albums, &self.artists, &self.shows, &self.books];
+        lists.into_iter().find_map(|list| list.items.iter().find(|card| card.uri == uri))
+    }
+}

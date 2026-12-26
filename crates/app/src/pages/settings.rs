@@ -12,6 +12,7 @@ const FIELD: f32 = 380.0;
 pub struct Settings {
     client_id: ClientId,
     server: String,
+    advanced: bool,
 }
 
 /// Champ du Client ID, commun à l'accueil et aux réglages.
@@ -49,32 +50,45 @@ fn wrapped_hint(ui: &mut Ui, text: &str) {
 
 impl Settings {
     pub fn new(cx: &Cx) -> Self {
-        Self { client_id: ClientId::new(cx), server: cx.state.session.server.clone().unwrap_or_default() }
+        Self { client_id: ClientId::new(cx), server: cx.state.session.server.clone().unwrap_or_default(), advanced: false }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         page_title(ui, "Réglages");
         heading(ui, "Compte Spotify");
-        self.client_id.ui(ui, cx, "Changer");
-        ui.add_space(4.0);
-        if button(ui, "Se déconnecter", Tone::Quiet).clicked() {
-            cx.send(Command::Logout);
+        if cx.state.session.outdated {
+            wrapped_hint(ui, "Reconnecte-toi une fois pour reprendre tes podcasts où tu t'es arrêté et changer l'image de tes playlists.");
         }
-
-        heading(ui, "Amis");
-        ui.label(RichText::new("Serveur d'amis").font(strong(14.0)));
         bar(ui, |ui| {
-            let (_, entered) = text_field(ui, &mut self.server, "Serveur d'amis", "https://amis.exemple.fr", FIELD);
-            if button(ui, "Enregistrer", Tone::Main).clicked() || entered {
-                cx.send(Command::SetServer(self.server.clone()));
+            if cx.state.session.outdated && button(ui, "Autoriser", Tone::Main).clicked() {
+                cx.send(Command::Login);
+            }
+            if button(ui, "Se déconnecter", Tone::Quiet).clicked() {
+                cx.send(Command::Logout);
             }
         });
-        wrapped_hint(
-            ui,
-            "À la première connexion, le serveur vérifie ton compte auprès de Spotify avec ton jeton, puis l'oublie. N'indique qu'un serveur de confiance.",
-        );
+
+        heading(ui, "Amis");
         if cx.state.social.status == LinkStatus::Online {
-            self.account(ui, cx);
+            Self::account(ui, cx);
+        } else {
+            crate::people::unreachable(ui, cx);
+        }
+
+        heading(ui, "Application");
+        let minimizes = cx.state.session.preferences.close_minimizes;
+        if checkbox(ui, minimizes, "Fermer la fenêtre la réduit, sans couper la musique") {
+            cx.prefer(|preferences| preferences.close_minimizes = !minimizes);
+        }
+        #[cfg(windows)]
+        {
+            let starts = unisson_windows::autostart::enabled();
+            if checkbox(ui, starts, "Lancer Unisson au démarrage de Windows") && !unisson_windows::autostart::set(!starts) {
+                cx.send(Command::Notify("Windows a refusé ce réglage.".to_owned()));
+            }
+        }
+        if button(ui, "Raccourcis clavier", Tone::Quiet).clicked() {
+            cx.open(Dialog::Shortcuts);
         }
 
         heading(ui, "À propos");
@@ -86,11 +100,39 @@ impl Settings {
         };
         ui.label(format!("Unisson {}. Lecteur Spotify : {player}.", env!("CARGO_PKG_VERSION")));
         hint(ui, "Projet indépendant, sans lien avec Spotify AB. Paroles de LRCLIB.");
+
+        ui.add_space(16.0);
+        if button(ui, if self.advanced { "Masquer les réglages avancés" } else { "Réglages avancés" }, Tone::Quiet).clicked() {
+            self.advanced = !self.advanced;
+        }
+        if self.advanced {
+            self.advanced(ui, cx);
+        }
     }
 
-    fn account(&self, ui: &mut Ui, cx: &mut Cx) {
-        let social = &cx.state.social;
+    fn advanced(&mut self, ui: &mut Ui, cx: &Cx) {
         ui.add_space(8.0);
+        if cx.state.session.ready_made {
+            wrapped_hint(ui, "Tout est déjà rempli. Ne change ces champs que si tu héberges ta propre version.");
+            ui.add_space(6.0);
+        }
+        self.client_id.ui(ui, cx, "Changer");
+        ui.add_space(10.0);
+        ui.label(RichText::new("Serveur d'amis").font(strong(14.0)));
+        bar(ui, |ui| {
+            let (_, entered) = text_field(ui, &mut self.server, "Serveur d'amis", "https://amis.exemple.fr", FIELD);
+            if button(ui, "Enregistrer", Tone::Main).clicked() || entered {
+                cx.send(Command::SetServer(self.server.clone()));
+            }
+        });
+        wrapped_hint(
+            ui,
+            "À la première connexion, le serveur vérifie ton compte auprès de Spotify avec ton jeton, puis l'oublie. N'indique qu'un serveur de confiance.",
+        );
+    }
+
+    fn account(ui: &mut Ui, cx: &mut Cx) {
+        let social = &cx.state.social;
         if checkbox(ui, social.sharing, "Montrer à mes amis ce que j'écoute") {
             cx.social(ClientMessage::SetSharing { enabled: !social.sharing });
         }
