@@ -149,9 +149,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let state = self.core.state();
         self.tell_system(&ctx, &state);
-        if !std::mem::replace(&mut self.started, true) && ctx.content_rect().width() < LEAST_WINDOW[0] - 1.0 {
-            // Fermée en mini-lecteur la dernière fois.
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(USUAL_WINDOW.into()));
+        if !std::mem::replace(&mut self.started, true) {
+            restore_size(&ctx);
         }
         self.pictures.begin_frame();
         ui.painter().rect_filled(ui.max_rect(), 0, GROUND);
@@ -265,6 +264,22 @@ impl eframe::App for App {
 
     fn persist_egui_memory(&self) -> bool {
         false
+    }
+}
+
+/// Fermée réduite ou en mini-lecteur, la fenêtre a retenu une taille inutilisable et une place au hasard.
+fn restore_size(ctx: &Context) {
+    let size = ctx.content_rect().size();
+    if size.x >= LEAST_WINDOW[0] - 1.0 && size.y >= LEAST_WINDOW[1] - 1.0 {
+        return;
+    }
+    let screen = ctx.input(|input| input.viewport().monitor_size);
+    let usual: Vec2 = USUAL_WINDOW.into();
+    // Un peu de marge pour le titre de la fenêtre et la barre des tâches.
+    let size = screen.map_or(usual, |screen| usual.min(screen * 0.88)).max(LEAST_WINDOW.into());
+    ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+    if let Some(screen) = screen {
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(((screen - size) / 2.0).max(Vec2::ZERO).to_pos2()));
     }
 }
 
