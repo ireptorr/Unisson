@@ -1,19 +1,8 @@
-//! Serveur social d'Unisson.
-//!
-//! - [`identity`] vérifie auprès de Spotify à qui appartient un compte ;
-//! - [`store`] garde comptes, amitiés et messages dans SQLite ;
-//! - [`jam`] contient les règles d'un jam, sans réseau ;
-//! - [`hub`] relie le tout aux connexions ouvertes ;
-//! - [`http`] expose les routes et la WebSocket.
+//! Le serveur d'amis hébergé sur un ordinateur : axum et un fichier SQLite.
+//! Les règles sont dans `unisson-social`.
 
-mod clock;
 mod http;
-mod hub;
 mod identity;
-mod jam;
-mod limiter;
-mod store;
-mod token;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -21,10 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
+use unisson_social::{Hub, Sqlite, Store};
 
-use crate::hub::Hub;
 use crate::identity::Identity;
-use crate::store::Store;
 
 /// Fréquence à laquelle les jams passent au titre suivant.
 const JAM_TICK: Duration = Duration::from_millis(200);
@@ -49,9 +37,9 @@ impl Default for Config {
 }
 
 pub async fn serve(listener: TcpListener, config: Config, shutdown: impl Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
-    let store = Store::open(&config.database)?;
-    let hub = Arc::new(Hub::new(store, config.jam_grace));
-    let identity = Identity::new(config.spotify_api)?;
+    let store = Store::open(Sqlite::open(&config.database)?)?;
+    let hub = Arc::new(Hub::new(store, config.jam_grace)?);
+    let identity = Identity::new(&config.spotify_api)?;
 
     let ticker = tokio::spawn({
         let hub = Arc::clone(&hub);

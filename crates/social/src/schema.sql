@@ -41,3 +41,9 @@ CREATE TABLE IF NOT EXISTS reads (
     up_to  INTEGER NOT NULL,
     PRIMARY KEY (reader, friend)
 ) STRICT;
+
+-- Copie des jams en cours, relue au démarrage.
+CREATE TABLE IF NOT EXISTS jams (
+    code  TEXT PRIMARY KEY,
+    state TEXT NOT NULL
+) STRICT;

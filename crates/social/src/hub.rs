@@ -9,17 +9,21 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use unisson_protocol::limits::FRIENDS;
+use unisson_protocol::limits::{FRAME_BYTES, FRIENDS};
 use unisson_protocol::{Activity, ClientMessage, ErrorCode, Friend, JamAction, JamPlayback, Profile, ServerMessage, Track};
 
 use crate::clock::now_ms;
+use crate::database::{self, Database, DatabaseError};
 use crate::identity::Verified;
 use crate::jam::{ConnectionId, Jam};
+use crate::limiter::Limiter;
 use crate::store::{Link, Store, User};
 use crate::token;
 
 /// Un client qui laisse s'accumuler plus que cela est déconnecté.
 const OUTBOX: usize = 256;
+/// L'application envoie un ping toutes les 15 s : au-delà, la connexion est morte.
+const SILENCE_MS: u64 = 50_000;
 
 pub type Outbox = mpsc::Receiver<Arc<str>>;
 
@@ -27,17 +31,19 @@ struct Connection {
     user: String,
     /// `None` : fermeture demandée, la tâche de la connexion va s'arrêter.
     outbox: Option<mpsc::Sender<Arc<str>>>,
+    limiter: Limiter,
+    heard_at: u64,
 }
 
-struct State {
-    store: Store,
+struct State<D> {
+    store: Store<D>,
     connections: HashMap<ConnectionId, Connection>,
     next_connection: ConnectionId,
     jams: HashMap<String, Jam>,
 }
 
-pub struct Hub {
-    state: Mutex<State>,
+pub struct Hub<D> {
+    state: Mutex<State<D>>,
     jam_grace: Duration,
 }
 
@@ -46,7 +52,7 @@ enum Failure {
     #[error("{0:?}")]
     Refused(ErrorCode),
     #[error(transparent)]
-    Database(#[from] rusqlite::Error),
+    Database(#[from] DatabaseError),
 }
 
 impl From<ErrorCode> for Failure {
@@ -57,30 +63,34 @@ impl From<ErrorCode> for Failure {
 
 type Outcome<T = ()> = Result<T, Failure>;
 
-impl Hub {
-    pub fn new(store: Store, jam_grace: Duration) -> Self {
-        let state = State { store, connections: HashMap::new(), next_connection: 1, jams: HashMap::new() };
-        Self { state: Mutex::new(state), jam_grace }
+impl<D: Database> Hub<D> {
+    /// Reprend les jams en cours avant le dernier arrêt.
+    pub fn new(store: Store<D>, jam_grace: Duration) -> database::Result<Self> {
+        let now = now_ms();
+        let jams = store.jams()?.into_iter().map(|(code, jam)| (code, jam.restored(now))).collect();
+        let state = State { store, connections: HashMap::new(), next_connection: 1, jams };
+        Ok(Self { state: Mutex::new(state), jam_grace })
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
+    fn state(&self) -> MutexGuard<'_, State<D>> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn sign_in(&self, verified: &Verified) -> rusqlite::Result<String> {
+    pub fn sign_in(&self, verified: &Verified) -> database::Result<String> {
         self.state().store.sign_in(verified)
     }
 
-    pub fn resume(&self, session: &str) -> rusqlite::Result<Option<String>> {
+    pub fn resume(&self, session: &str) -> database::Result<Option<String>> {
         self.state().store.resume(session)
     }
 
-    pub fn connect(&self, user: String) -> rusqlite::Result<(ConnectionId, Outbox)> {
+    pub fn connect(&self, user: String) -> database::Result<(ConnectionId, Outbox)> {
         let mut state = self.state();
         let (outbox, inbox) = mpsc::channel(OUTBOX);
+        let now = now_ms();
         let id = state.next_connection;
         state.next_connection += 1;
-        state.connections.insert(id, Connection { user: user.clone(), outbox: Some(outbox) });
+        state.connections.insert(id, Connection { user: user.clone(), outbox: Some(outbox), limiter: Limiter::new(now), heard_at: now });
         for jam in state.jams.values_mut() {
             jam.reconnect(&user, id);
         }
@@ -95,8 +105,9 @@ impl Hub {
     pub fn disconnect(&self, id: ConnectionId) {
         let mut state = self.state();
         let Some(connection) = state.connections.remove(&id) else { return };
+        let now = now_ms();
         for jam in state.jams.values_mut() {
-            jam.disconnect(id);
+            jam.disconnect(id, now);
         }
         if let Err(error) = state.went_away(&connection.user) {
             tracing::error!(%error, "départ mal enregistré");
@@ -108,14 +119,22 @@ impl Hub {
         self.state().connections.clear();
     }
 
-    pub fn reply(&self, id: ConnectionId, message: &ServerMessage) {
-        self.state().send(id, message);
-    }
-
-    pub fn handle(&self, id: ConnectionId, message: ClientMessage) {
+    /// Traite un message reçu tel quel d'une application.
+    pub fn receive(&self, id: ConnectionId, text: &str) {
         let mut state = self.state();
-        let Some(user) = state.connections.get(&id).map(|connection| connection.user.clone()) else { return };
-        let code = match state.dispatch(id, &user, message) {
+        let Some(connection) = state.connections.get_mut(&id) else { return };
+        let now = now_ms();
+        connection.heard_at = now;
+        let user = connection.user.clone();
+        let outcome = if !connection.limiter.allow(now) {
+            Err(ErrorCode::TooFast.into())
+        } else {
+            match serde_json::from_str::<ClientMessage>(text) {
+                Ok(message) if text.len() <= FRAME_BYTES && message.is_valid() => state.dispatch(id, &user, message),
+                _ => Err(ErrorCode::Invalid.into()),
+            }
+        };
+        let code = match outcome {
             Ok(()) => return,
             Err(Failure::Refused(code)) => code,
             Err(Failure::Database(error)) => {
@@ -126,17 +145,31 @@ impl Hub {
         state.send(id, &ServerMessage::Error { code });
     }
 
-    /// Enchaîne les titres finis et retire les membres partis pour de bon.
+    /// Vrai tant qu'un jam a besoin d'être suivi de près.
+    pub fn has_jams(&self) -> bool {
+        !self.state().jams.is_empty()
+    }
+
+    pub fn has_connections(&self) -> bool {
+        !self.state().connections.is_empty()
+    }
+
+    /// Enchaîne les titres finis, retire les membres partis pour de bon et ferme les connexions mortes.
     pub fn tick(&self) {
         let mut state = self.state();
         let now = now_ms();
+        for connection in state.connections.values_mut() {
+            if now.saturating_sub(connection.heard_at) > SILENCE_MS {
+                connection.outbox = None;
+            }
+        }
         let mut changed = Vec::new();
         let mut gone = Vec::new();
         for (code, jam) in &mut state.jams {
             if jam.tick(now) {
                 changed.push(code.clone());
             }
-            gone.extend(jam.expired(self.jam_grace).into_iter().map(|user| (code.clone(), user)));
+            gone.extend(jam.expired(self.jam_grace, now).into_iter().map(|user| (code.clone(), user)));
         }
         for code in changed {
             state.broadcast_jam(&code);
@@ -147,7 +180,7 @@ impl Hub {
     }
 }
 
-impl State {
+impl<D: Database> State<D> {
     fn send(&mut self, id: ConnectionId, message: &ServerMessage) {
         match serde_json::to_string(message) {
             Ok(text) => self.send_text(id, text.into()),
@@ -196,8 +229,8 @@ impl State {
         self.jams.iter().find(|(_, jam)| jam.has(user)).map(|(code, _)| code.clone())
     }
 
-    fn welcome(&mut self, id: ConnectionId, user: &str) -> rusqlite::Result<()> {
-        let Some(me) = self.store.user(user)? else { return Err(rusqlite::Error::QueryReturnedNoRows) };
+    fn welcome(&mut self, id: ConnectionId, user: &str) -> database::Result<()> {
+        let Some(me) = self.store.user(user)? else { return Err(DatabaseError("compte introuvable".to_owned())) };
         let relations = self.store.relations(user)?;
         let jam = self.jam_of(user).filter(|jam| jam.connection_of(user) == Some(id)).map(Jam::state);
         let ready = ServerMessage::Ready {
@@ -216,7 +249,7 @@ impl State {
     }
 
     /// Prévient les amis connectés que la présence ou l'écoute a changé.
-    fn announce(&mut self, user: &str) -> rusqlite::Result<()> {
+    fn announce(&mut self, user: &str) -> database::Result<()> {
         let Some(row) = self.store.user(user)? else { return Ok(()) };
         let update = ServerMessage::FriendUpdate { friend: self.as_friend(row) };
         for friend in self.store.friend_ids(user)? {
@@ -225,7 +258,7 @@ impl State {
         Ok(())
     }
 
-    fn went_away(&mut self, user: &str) -> rusqlite::Result<()> {
+    fn went_away(&mut self, user: &str) -> database::Result<()> {
         if self.is_online(user) {
             return Ok(());
         }
@@ -235,7 +268,7 @@ impl State {
         self.announce(user)
     }
 
-    fn send_relations(&mut self, user: &str) -> rusqlite::Result<()> {
+    fn send_relations(&mut self, user: &str) -> database::Result<()> {
         if !self.is_online(user) {
             return Ok(());
         }
@@ -416,6 +449,10 @@ impl State {
 
     fn broadcast_jam(&mut self, code: &str) {
         let Some(jam) = self.jams.get(code) else { return };
+        // Sans cette copie, le jam continue ; il ne survivrait juste pas à un redémarrage.
+        if let Err(error) = self.store.save_jam(code, jam) {
+            tracing::error!(%error, "jam non enregistré");
+        }
         let targets: Vec<_> = jam.connections().collect();
         let message = ServerMessage::Jam { jam: Some(jam.state()) };
         match serde_json::to_string(&message) {
@@ -440,6 +477,9 @@ impl State {
         jam.remove(user);
         if jam.is_empty() {
             self.jams.remove(code);
+            if let Err(error) = self.store.forget_jam(code) {
+                tracing::error!(%error, "jam non effacé");
+            }
         } else {
             self.broadcast_jam(code);
         }

@@ -1,7 +1,12 @@
 //! Le vrai serveur, un faux Spotify et de vraies connexions WebSocket.
+//!
+//! Avec `UNISSON_TEST_SERVER=127.0.0.1:8787`, les mêmes tests visent un serveur
+//! déjà lancé, comme celui de Cloudflare : voir `crates/worker/README.md`.
 #![allow(clippy::unwrap_used)]
 
-use std::time::Duration;
+use std::sync::Once;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
@@ -16,6 +21,8 @@ use unisson_server::{Config, serve};
 
 struct Server {
     address: String,
+    /// Distingue les comptes de chaque test quand ils partagent un serveur.
+    test: String,
 }
 
 struct Client {
@@ -30,19 +37,42 @@ async fn local() -> (TcpListener, String) {
     (listener, address)
 }
 
+/// Port du faux Spotify quand le serveur testé est lancé à part.
+const SPOTIFY_PORT: u16 = 8799;
+
 /// Le jeton « tok-lea » appartient au compte « lea » ; les autres sont refusés.
 async fn me(headers: HeaderMap) -> Result<Json<serde_json::Value>, StatusCode> {
     let name = headers["authorization"].to_str().unwrap().strip_prefix("Bearer tok-").ok_or(StatusCode::UNAUTHORIZED)?;
     Ok(Json(serde_json::json!({ "id": name, "display_name": name, "images": [] })))
 }
 
+fn spotify(listener: TcpListener) -> impl Future<Output = std::io::Result<()>> {
+    axum::serve(listener, axum::Router::new().route("/v1/me", get(me))).into_future()
+}
+
 async fn start(jam_grace: Duration) -> Server {
-    let (spotify, spotify_address) = local().await;
-    tokio::spawn(async move { axum::serve(spotify, axum::Router::new().route("/v1/me", get(me))).await });
+    static TESTS: AtomicU32 = AtomicU32::new(0);
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+    let test = format!("{started}-{}", TESTS.fetch_add(1, Ordering::Relaxed));
+    if let Ok(address) = std::env::var("UNISSON_TEST_SERVER") {
+        // Un seul faux Spotify pour tous les tests, sur son propre fil : chaque test a son exécuteur.
+        static SPOTIFY: Once = Once::new();
+        SPOTIFY.call_once(|| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", SPOTIFY_PORT)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            std::thread::spawn(|| {
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                runtime.block_on(async { spotify(TcpListener::from_std(listener).unwrap()).await }).unwrap();
+            });
+        });
+        return Server { address, test };
+    }
+    let (listener, spotify_address) = local().await;
+    tokio::spawn(spotify(listener));
     let (listener, address) = local().await;
     let config = Config { database: ":memory:".into(), spotify_api: format!("http://{spotify_address}"), jam_grace };
     tokio::spawn(serve(listener, config, std::future::pending()));
-    Server { address }
+    Server { address, test }
 }
 
 impl Server {
@@ -60,7 +90,7 @@ impl Server {
     }
 
     async fn session(&self, name: &str) -> String {
-        self.login(&format!("tok-{name}")).await.json::<LoginResponse>().await.unwrap().session
+        self.login(&format!("tok-{name}-{}", self.test)).await.json::<LoginResponse>().await.unwrap().session
     }
 
     async fn open(&self, session: &str) -> (Client, ServerMessage) {

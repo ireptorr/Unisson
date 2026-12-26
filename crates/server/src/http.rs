@@ -8,17 +8,18 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::{SinkExt, StreamExt};
-use tokio::time::Instant;
 use unisson_protocol::limits::FRAME_BYTES;
-use unisson_protocol::{ClientMessage, ErrorCode, LOGIN_PATH, LoginRequest, LoginResponse, PROTOCOL_VERSION, SOCKET_PATH, ServerMessage};
+use unisson_protocol::{ErrorCode, LOGIN_PATH, LoginRequest, LoginResponse, PROTOCOL_VERSION, SOCKET_PATH, ServerMessage};
 
-use crate::hub::Hub;
-use crate::identity::{Identity, IdentityError};
-use crate::limiter::Limiter;
+use unisson_social::database::DatabaseError;
+use unisson_social::{IdentityError, Sqlite};
 
+use crate::identity::Identity;
+
+type Hub = unisson_social::Hub<Sqlite>;
+
+/// Garde la connexion ouverte à travers les proxys.
 const PING_EVERY: Duration = Duration::from_secs(20);
-/// Deux pings sans aucune réponse : la connexion est morte.
-const SILENCE: Duration = Duration::from_secs(50);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct App {
@@ -39,7 +40,7 @@ fn refuse(status: StatusCode, code: ErrorCode) -> Response {
     (status, Json(ServerMessage::Error { code })).into_response()
 }
 
-fn internal(error: &rusqlite::Error) -> Response {
+fn internal(error: &DatabaseError) -> Response {
     tracing::error!(%error, "base inaccessible");
     refuse(StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal)
 }
@@ -82,9 +83,7 @@ async fn converse(hub: Arc<Hub>, user: String, socket: WebSocket) {
         }
     };
     let (mut sink, mut stream) = socket.split();
-    let mut limiter = Limiter::new();
     let mut ping = tokio::time::interval(PING_EVERY);
-    let mut heard = Instant::now();
 
     loop {
         let outgoing = tokio::select! {
@@ -92,17 +91,11 @@ async fn converse(hub: Arc<Hub>, user: String, socket: WebSocket) {
                 Some(text) => Message::Text(text.as_ref().into()),
                 None => break,
             },
-            _ = ping.tick() => {
-                if heard.elapsed() > SILENCE {
-                    break;
-                }
-                Message::Ping(Vec::new().into())
-            }
+            _ = ping.tick() => Message::Ping(Vec::new().into()),
             incoming = stream.next() => {
                 let Some(Ok(incoming)) = incoming else { break };
-                heard = Instant::now();
                 match incoming {
-                    Message::Text(text) => receive(&hub, id, &mut limiter, &text),
+                    Message::Text(text) => hub.receive(id, &text),
                     Message::Close(_) => break,
                     _ => {}
                 }
@@ -115,14 +108,4 @@ async fn converse(hub: Arc<Hub>, user: String, socket: WebSocket) {
     }
     hub.disconnect(id);
     let _ = tokio::time::timeout(SEND_TIMEOUT, sink.close()).await;
-}
-
-fn receive(hub: &Hub, id: u64, limiter: &mut Limiter, text: &str) {
-    if !limiter.allow() {
-        return hub.reply(id, &ServerMessage::Error { code: ErrorCode::TooFast });
-    }
-    match serde_json::from_str::<ClientMessage>(text) {
-        Ok(message) if message.is_valid() => hub.handle(id, message),
-        _ => hub.reply(id, &ServerMessage::Error { code: ErrorCode::Invalid }),
-    }
 }

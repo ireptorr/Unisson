@@ -2,20 +2,25 @@
 //! même si l'hôte se déconnecte, et tout le monde reçoit le même état.
 
 use std::collections::{HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use unisson_protocol::limits::{JAM_MEMBERS, JAM_QUEUE};
 use unisson_protocol::{ErrorCode, JamAction, JamPlayback, JamState, Profile, QueueEntry, Track};
 
 pub type ConnectionId = u64;
 
+#[derive(Serialize, Deserialize)]
 struct Member {
     profile: Profile,
     /// La connexion qui joue le jam ; `None` pendant une coupure.
+    #[serde(skip)]
     connection: Option<ConnectionId>,
-    lost_at: Option<Instant>,
+    #[serde(skip)]
+    lost_at: Option<u64>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Jam {
     code: String,
     host: String,
@@ -39,6 +44,14 @@ impl Jam {
             queue: VecDeque::new(),
             next_entry: 1,
         }
+    }
+
+    /// Après un redémarrage du serveur, chacun a le même délai qu'après une coupure pour revenir.
+    pub fn restored(mut self, now: u64) -> Self {
+        for member in &mut self.members {
+            member.lost_at = Some(now);
+        }
+        self
     }
 
     pub fn state(&self) -> JamState {
@@ -110,19 +123,19 @@ impl Jam {
         }
     }
 
-    pub fn disconnect(&mut self, connection: ConnectionId) {
+    pub fn disconnect(&mut self, connection: ConnectionId, now: u64) {
         for member in &mut self.members {
             if member.connection == Some(connection) {
                 member.connection = None;
-                member.lost_at = Some(Instant::now());
+                member.lost_at = Some(now);
             }
         }
     }
 
-    pub fn expired(&self, grace: Duration) -> Vec<String> {
+    pub fn expired(&self, grace: Duration, now: u64) -> Vec<String> {
         self.members
             .iter()
-            .filter(|member| member.lost_at.is_some_and(|lost| lost.elapsed() >= grace))
+            .filter(|member| member.lost_at.is_some_and(|lost| u128::from(now.saturating_sub(lost)) >= grace.as_millis()))
             .map(|member| member.profile.id.clone())
             .collect()
     }
@@ -296,11 +309,23 @@ mod tests {
     #[test]
     fn une_coupure_garde_la_place() {
         let mut jam = jam();
-        jam.disconnect(2);
-        assert!(jam.has("tom") && jam.expired(Duration::from_secs(60)).is_empty());
-        assert_eq!(jam.expired(Duration::ZERO), ["tom"]);
+        jam.disconnect(2, 1_000);
+        assert!(jam.has("tom") && jam.expired(Duration::from_secs(60), 60_999).is_empty());
+        assert_eq!(jam.expired(Duration::from_secs(60), 61_000), ["tom"]);
         assert!(jam.reconnect("tom", 9));
         assert!(!jam.reconnect("tom", 10), "un second appareil ne vole pas la place");
-        assert!(jam.expired(Duration::ZERO).is_empty());
+        assert!(jam.expired(Duration::ZERO, 90_000).is_empty());
+    }
+
+    #[test]
+    fn un_jam_survit_a_un_redemarrage() {
+        let mut jam = jam();
+        jam.apply("lea", JamAction::Play { track: track("a") }, 0).unwrap();
+        jam.apply("tom", JamAction::Enqueue { track: track("b") }, 0).unwrap();
+        let saved = serde_json::to_string(&jam).unwrap();
+        let mut back = serde_json::from_str::<Jam>(&saved).unwrap().restored(5_000);
+        assert_eq!(back.state(), jam.state());
+        assert!(back.reconnect("lea", 1));
+        assert_eq!(back.expired(Duration::from_secs(1), 6_000), ["tom"]);
     }
 }

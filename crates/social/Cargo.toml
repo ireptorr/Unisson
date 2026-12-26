@@ -1,0 +1,32 @@
+[package]
+name = "unisson-social"
+description = "Règles du serveur d'amis, communes à tous les hébergements"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# La base d'un ordinateur. Cloudflare fournit la sienne.
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+unisson-protocol.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["sync"] }
+tracing.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+js-sys = "0.3"
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[lints]
+workspace = true
