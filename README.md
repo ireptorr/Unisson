@@ -38,13 +38,13 @@ Une seule personne du groupe le fait, une fois.
 1. Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), crée une application avec « Web API » et « Web Playback SDK » cochés, et l'adresse de retour `http://127.0.0.1:8974/callback`.
 2. Dans « User Management », ajoute l'adresse e-mail Spotify de chaque ami. Spotify limite une application en développement à **toi et cinq autres personnes**.
 3. Mets le serveur d'amis en ligne (voir plus bas).
-4. Compile avec les deux valeurs :
+4. Fabrique le zip depuis Linux, avec les deux valeurs :
 
 ```
-set UNISSON_CLIENT_ID=ton_client_id
-set UNISSON_SERVER=https://amis.exemple.fr
-cargo build --release -p unisson
+UNISSON_CLIENT_ID=ton_client_id UNISSON_SERVER=https://amis.exemple.fr packaging/windows.sh
 ```
+
+Sous Windows, les mêmes variables avec `cargo build --release -p unisson` donnent `target\release\unisson.exe`.
 
 `WebView2Loader.dll` doit rester à côté de `unisson.exe`.
 
@@ -88,6 +88,7 @@ Les touches média du clavier marchent aussi, même fenêtre réduite.
 | `crates/social` | Les règles du serveur d'amis : comptes, messages, jams |
 | `crates/server` | Ce serveur pour une machine ordinaire : axum et SQLite |
 | `crates/worker` | Le même pour Cloudflare Workers |
+| `crates/release` | La preuve qu'une nouvelle version vient bien de ce dépôt |
 | `crates/protocol` | Les messages échangés avec le serveur |
 | `crates/testkit` | Un faux Spotify et de faux lecteurs pour les tests |
 
@@ -97,13 +98,24 @@ L'état appartient à une seule tâche, le [chef d'orchestre](crates/core/src/co
 
 Dans un jam, le serveur fait foi : il garde le titre, la position et la file, et passe au suivant. Chaque application corrige son propre lecteur dès qu'il s'écarte de plus de 0,6 seconde.
 
+### Publier une version
+
+Change `version` dans [Cargo.toml](Cargo.toml) et pousse sur `main`. GitHub vérifie le code, fabrique la version Windows, met le serveur à jour et la publie. Chaque Unisson ouvert la trouve dans les trois heures, contrôle qu'elle vient bien de ce dépôt grâce à la signature de GitHub, l'installe à côté et propose de redémarrer. Sans changement de numéro, rien n'est publié.
+
+La dernière version se télécharge aussi à l'adresse du serveur, suivie de `/Unisson-windows.zip`.
+
+Une seule chose à régler, une fois : le secret GitHub `CLOUDFLARE_API_TOKEN`, une clé Cloudflare avec le droit « Workers Scripts : Edit ».
+
 ### Développer
 
 ```
 cargo test --workspace
 cargo run -p unisson-server
 cargo run -p unisson
+packaging/windows.sh essai
 ```
+
+Le profil `essai` ne refait que ce qui a changé : quelques secondes au lieu d'une minute et demie, pour un programme deux fois plus gros.
 
 `crates/windows` a un test à lancer sous Windows ou Wine : `cargo test -p unisson-windows`.
 
