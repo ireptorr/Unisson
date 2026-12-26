@@ -146,7 +146,7 @@ fn propose_de_redemarrer_sur_la_nouvelle_version() {
     let program = std::env::temp_dir().join(format!("unisson-redemarre-{}.exe", std::process::id()));
     github.publish("9.0.0", package(&[("unisson.exe", b"pas un vrai programme")]), |_, _| {});
     let lea = world.install("lea", Some(github.updates(&program, "0.3.0")));
-    lea.log_in();
+    world.log_in(&lea);
     let mut window = Window::open(lea.core);
     window.see("Unisson 9.0.0 est installé. Il s'ouvrira au prochain lancement.");
     window.click("Réglages");

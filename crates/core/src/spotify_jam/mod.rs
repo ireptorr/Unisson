@@ -135,6 +135,8 @@ struct Jams {
     shown: SpotifyJam,
     next_refresh: Instant,
     next_friends: Instant,
+    /// Code d'invitation et lien court du dernier Jam. Vide quand Spotify n'en a pas donné : on ne redemande pas.
+    short: Option<(String, Option<String>)>,
     /// La forme de la liste complète n'est notée qu'une fois par lancement.
     feed_noted: bool,
 }
@@ -157,6 +159,7 @@ pub fn start(
         shown: SpotifyJam::default(),
         next_refresh: Instant::now(),
         next_friends: Instant::now(),
+        short: None,
         feed_noted: false,
     };
     tokio::spawn(jams.run(inbox));
@@ -245,14 +248,14 @@ impl Jams {
             Ask::Create => {
                 self.show(Step::Busy, None);
                 let room: RawRoom = self.door.get(&with_device("/social-connect/v2/sessions/current_or_new?activate=true", device)).await?;
-                self.show(Step::Ready, Some(room.room()));
+                self.enter(room).await;
             }
             Ask::Join(text) => {
                 self.show(Step::Busy, None);
                 let token = link::token(&self.http, &text).await?.ok_or(Error::NotFound)?;
                 let path = format!("/social-connect/v2/sessions/join/{token}?join_type=deeplinking&playback_control=listen_and_control");
                 let room: RawRoom = self.door.post(&with_device(&path, device)).await?;
-                self.show(Step::Ready, Some(room.room()));
+                self.enter(room).await;
             }
             Ask::Leave => {
                 if let Some(room) = self.shown.room.clone() {
@@ -292,6 +295,30 @@ impl Jams {
         Ok(())
     }
 
+    /// Montre le Jam tout de suite, puis remplace son lien par le lien court de Spotify.
+    async fn enter(&mut self, raw: RawRoom) {
+        let token = raw.join_session_token.clone();
+        let mut room = raw.room();
+        let Some(token) = token else { return self.show(Step::Ready, Some(room)) };
+        if self.short.as_ref().is_none_or(|(known, _)| *known != token) {
+            self.show(Step::Ready, Some(room.clone()));
+            let short = match self.door.post_json::<link::Short>(link::SHORTENER, &link::short_request(&token)).await {
+                Ok(answer) => answer.link(),
+                Err(error) => {
+                    // Le lien long mène au même endroit.
+                    tracing::warn!(%error, "lien court du Jam indisponible");
+                    None
+                }
+            };
+            tracing::info!(found = short.is_some(), "lien court du Jam demandé");
+            self.short = Some((token, short));
+        }
+        if let Some((_, Some(short))) = &self.short {
+            room.link = Some(short.clone());
+        }
+        self.show(Step::Ready, Some(room));
+    }
+
     async fn refresh_friends(&mut self) {
         let friends = match self.door.get::<friends::RawList>(friends::LIST).await {
             Ok(list) => list.friends(),
@@ -322,7 +349,7 @@ impl Jams {
     async fn refresh(&mut self) {
         let Some(room) = self.shown.room.clone() else { return };
         match self.door.get::<RawRoom>("/social-connect/v2/sessions/current_or_new?activate=false").await {
-            Ok(fresh) if fresh.session_id == room.id && fresh.active != Some(false) => self.show(Step::Ready, Some(fresh.room())),
+            Ok(fresh) if fresh.session_id == room.id && fresh.active != Some(false) => self.enter(fresh).await,
             Ok(_) | Err(Error::NotFound) => {
                 self.show(Step::Ready, None);
                 self.notify("Le Jam est terminé.");

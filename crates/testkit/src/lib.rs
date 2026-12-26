@@ -19,7 +19,7 @@ use unisson_core::{Command, Config, Core, State, Updates};
 
 pub use player::FakePlayer;
 pub use releases::{Publisher, package};
-pub use spotify::{JAM_LINK, SPEAKER, Spotify, uri};
+pub use spotify::{JAM_LINK, JAM_SHORT_LINK, SPEAKER, Spotify, uri};
 
 const PATIENCE: Duration = Duration::from_secs(12);
 static WORLDS: AtomicU32 = AtomicU32::new(0);
@@ -108,14 +108,20 @@ impl World {
     /// Quelqu'un de connecté à Spotify et au serveur d'amis.
     pub fn person(&self, name: &str) -> Person {
         let person = self.stranger(name);
-        person.core.send(Command::SetClientId("0123456789abcdef0123456789abcdef".into()));
         person.core.send(Command::Prefer(unisson_core::Preferences { codes: true, ..Default::default() }));
         person.core.send(Command::SetServer(self.server.clone()));
-        person.core.send(Command::Login);
-        self.approve(&person);
-        person.wait("en ligne", |state| state.session.logged_in && state.social.me.is_some());
-        person.wait("lecteur prêt", |state| state.player.status == unisson_core::PlayerStatus::Ready);
+        self.log_in(&person);
+        person.wait("en ligne", |state| state.social.me.is_some());
         person
+    }
+
+    /// Connecte quelqu'un à Spotify seulement.
+    pub fn log_in(&self, person: &Person) {
+        person.core.send(Command::SetClientId("0123456789abcdef0123456789abcdef".into()));
+        person.core.send(Command::Login);
+        self.approve(person);
+        person.wait("connecté", |state| state.session.logged_in);
+        person.wait("lecteur prêt", |state| state.player.status == unisson_core::PlayerStatus::Ready);
     }
 
     /// Fait ce que fait la page de Spotify quand l'utilisateur accepte.

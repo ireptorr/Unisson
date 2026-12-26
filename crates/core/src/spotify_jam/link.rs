@@ -1,5 +1,6 @@
 //! Les invitations : un lien long, un lien court à suivre, une adresse `spotify:` ou le code seul.
 
+use serde::Deserialize;
 use url::Url;
 
 use crate::spotify::Result;
@@ -11,6 +12,37 @@ const MARKS: [&str; 2] = ["socialsession/", "socialsession:"];
 
 pub fn invitation(token: &str) -> String {
     format!("https://open.spotify.com/socialsession/{token}")
+}
+
+/// Service de Spotify qui fabrique ses liens `spotify.link`.
+pub const SHORTENER: &str = "/url-dispenser/v1/generate-url";
+
+/// Même demande que le bouton d'invitation de Spotify : son lien mène à l'adresse d'[`invitation`].
+pub fn short_request(token: &str) -> serde_json::Value {
+    serde_json::json!({
+        "spotify_uri": format!("spotify:socialsession:{token}"),
+        "custom_data": [
+            { "key": "ssp", "value": "1" },
+            { "key": "app_destination", "value": "socialsession" },
+        ],
+        "link_preview": {
+            "title": "Rejoins mon Jam sur Spotify",
+            "image_url": format!("https://shareables.scdn.co/publish/socialsession/{token}"),
+        },
+        "utm_parameters": { "utm_source": "share-options-sheet", "utm_medium": "share-link" },
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Short {
+    shareable_url: Option<String>,
+}
+
+impl Short {
+    /// Seulement un vrai lien de Spotify : il part chez des amis.
+    pub fn link(self) -> Option<String> {
+        self.shareable_url.filter(|link| Url::parse(link).is_ok_and(|url| followable(&url)))
+    }
 }
 
 fn is_token(text: &str) -> bool {
@@ -68,12 +100,20 @@ mod tests {
             "https://open.spotify.com/socialsession/4kVnUBuGwLd2ODB9?si=abc",
             "spotify:socialsession:4kVnUBuGwLd2ODB9",
             "https://spotify.app.link/?$deeplink_path=socialsession%2F4kVnUBuGwLd2ODB9&x=1",
+            r#"<img src="https://shareables.scdn.co/publish/socialsession/4kVnUBuGwLd2ODB9"><a href="https://open.spotify.com/socialsession/4kVnUBuGwLd2ODB9?ssp=1">"#,
             "Rejoins mon Jam ! https://open.spotify.com/socialsession/4kVnUBuGwLd2ODB9",
         ] {
             assert_eq!(find(text).as_deref(), Some("4kVnUBuGwLd2ODB9"), "{text}");
         }
         assert_eq!(find("https://open.spotify.com/track/4kVnUBuGwLd2ODB9"), None);
         assert_eq!(find("socialsession/../../v1/me"), None);
+    }
+
+    #[test]
+    fn n_invite_qu_avec_un_lien_de_spotify() {
+        let short = |link: &str| Short { shareable_url: Some(link.to_owned()) }.link();
+        assert!(short("https://spotify.link/abcdef").is_some());
+        assert!(short("https://exemple.fr/abcdef").is_none());
     }
 
     #[test]
