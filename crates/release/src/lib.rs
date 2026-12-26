@@ -23,6 +23,8 @@ pub const RELEASE_PATH: &str = "/version";
 pub const PACKAGE_PATH: &str = "/Unisson-windows.zip";
 /// Numéro de la version envoyée avec un `PUT`.
 pub const VERSION_HEADER: &str = "x-unisson-version";
+/// Empreinte du fichier envoyé avec un `PUT`.
+pub const FINGERPRINT_HEADER: &str = "x-unisson-sha256";
 pub const PACKAGE_BYTES: usize = 48 * 1024 * 1024;
 
 /// Clés publiques de GitHub.

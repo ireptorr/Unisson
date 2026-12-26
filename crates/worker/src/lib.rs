@@ -2,9 +2,11 @@
 //!
 //! Un seul « Durable Object » tient tout : la base SQLite, les connexions et
 //! les jams. Les règles sont dans `unisson-social`, les mêmes que sur un ordinateur.
+//! Un autre, à part, garde la dernière version de l'application ([`releases`]).
 #![cfg(target_arch = "wasm32")]
 
 mod database;
+mod releases;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,6 +16,7 @@ use futures_util::{FutureExt, StreamExt, pin_mut, select};
 use unisson_protocol::{
     ErrorCode, LOGIN_PATH, LoginRequest, LoginResponse, PROTOCOL_VERSION, SOCKET_PATH, ServerMessage, limits::FRAME_BYTES,
 };
+use unisson_release::{PACKAGE_PATH, RELEASE_PATH};
 use unisson_social::{IdentityError, Store, Verified};
 use worker::{
     Delay, DurableObject, Env, Fetch, Headers, Method, Request, RequestInit, RequestRedirect, Response, Result, State, WebSocket,
@@ -39,6 +42,9 @@ async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<
         "/health" => Response::ok("ok"),
         LOGIN_PATH | SOCKET_PATH => {
             env.durable_object(OBJECT)?.get_by_name_with_location_hint("main", REGION)?.fetch_with_request(request).await
+        }
+        RELEASE_PATH | PACKAGE_PATH => {
+            env.durable_object(releases::OBJECT)?.get_by_name_with_location_hint("main", REGION)?.fetch_with_request(request).await
         }
         _ => Response::error("introuvable", 404),
     }

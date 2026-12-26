@@ -6317,10 +6317,12 @@ name = "unisson-worker"
 version = "0.3.0"
 dependencies = [
  "futures-util",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
  "unisson-protocol",
+ "unisson-release",
  "unisson-social",
  "worker",
 ]

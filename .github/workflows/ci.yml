@@ -2,11 +2,16 @@ name: Vérifications
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/mise-a-jour]
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Une publication commencée va au bout.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   tests:
@@ -19,20 +24,65 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  # Depuis Linux : plus rapide que sur une machine Windows, et deux fois moins cher en minutes GitHub.
   windows:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
+    env:
+      # Publics tous les deux : chaque exemplaire de l'application les contient.
+      UNISSON_CLIENT_ID: f15c87ef00824b4c88aadf40a20ebd8d
+      UNISSON_SERVER: https://unisson.rightful-price.workers.dev
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu && rustup default stable
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gcc-mingw-w64-x86-64
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p unisson -p unisson-server
-        env:
-          # À remplir dans les variables du dépôt pour livrer une version déjà réglée à ses amis.
-          UNISSON_CLIENT_ID: ${{ vars.UNISSON_CLIENT_ID }}
-          UNISSON_SERVER: ${{ vars.UNISSON_SERVER }}
+      - run: packaging/windows.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: unisson-windows
-          path: |
-            target/release/unisson.exe
-            target/release/unisson-server.exe
+          name: Unisson-windows
+          path: target/livraison/Unisson-windows.zip
+          retention-days: 7
+
+  # Une version n'est publiée que si son numéro, dans Cargo.toml, est nouveau.
+  publication:
+    needs: [tests, windows]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      UNISSON_SERVER: https://unisson.rightful-price.workers.dev
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: f298c3b726f4745b5922b3bc93ae2619
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          online=$(curl -sS "$UNISSON_SERVER/version" | jq -r '.version' 2>/dev/null || true)
+          echo "Cette version : $version. En ligne : ${online:-aucune}."
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::Pas de publication : le secret CLOUDFLARE_API_TOKEN manque."
+          elif [ "$version" != "$online" ]; then
+            echo "new=$version" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.new
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - if: steps.version.outputs.new
+        uses: Swatinem/rust-cache@v2
+      - name: Mettre à jour le serveur
+        if: steps.version.outputs.new
+        working-directory: crates/worker
+        run: |
+          command -v worker-build || cargo install --locked worker-build@^0.10
+          npx --yes wrangler@4 deploy
+      - if: steps.version.outputs.new
+        uses: actions/download-artifact@v4
+        with:
+          name: Unisson-windows
+      - name: Publier
+        if: steps.version.outputs.new
+        env:
+          VERSION: ${{ steps.version.outputs.new }}
+        run: packaging/publier.sh Unisson-windows.zip "$VERSION"
