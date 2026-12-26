@@ -6,6 +6,7 @@ mod home;
 mod jam;
 mod library;
 mod lyrics;
+mod person;
 mod releases;
 mod search;
 mod settings;
@@ -34,6 +35,8 @@ pub enum Route {
     Playlist(String),
     Album(String),
     Artist(String),
+    /// Profil d'un ami Spotify.
+    Person(String),
     Show(String),
     Book(String),
     Tops,
@@ -52,6 +55,7 @@ enum View {
     Playlist(Box<collections::Playlist>),
     Album(Box<collections::Album>),
     Artist(Box<collections::Artist>),
+    Person(person::Person),
     Show(Box<shows::Show>),
     Tops(tops::Tops),
     Releases(releases::Releases),
@@ -79,6 +83,7 @@ impl Page {
             Route::Playlist(id) => View::Playlist(Box::new(collections::Playlist::new(cx, id))),
             Route::Album(id) => View::Album(Box::new(collections::Album::new(cx, id))),
             Route::Artist(id) => View::Artist(Box::new(collections::Artist::new(cx, id))),
+            Route::Person(id) => View::Person(person::Person::new(cx, id)),
             Route::Show(id) => View::Show(Box::new(shows::Show::new(cx, id, false))),
             Route::Book(id) => View::Show(Box::new(shows::Show::new(cx, id, true))),
             Route::Tops => View::Tops(tops::Tops::new(cx)),
@@ -116,6 +121,7 @@ impl Page {
                 View::Playlist(view) => view.ui(ui, cx),
                 View::Album(view) => view.ui(ui, cx),
                 View::Artist(view) => view.ui(ui, cx),
+                View::Person(view) => view.ui(ui, cx),
                 View::Show(view) => view.ui(ui, cx),
                 View::Tops(view) => view.ui(ui, cx),
                 View::Releases(view) => view.ui(ui, cx),
