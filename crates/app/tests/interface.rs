@@ -70,6 +70,16 @@ impl Window {
     }
 
     /// Le temps que les animations finissent.
+    fn menu(&mut self, label: &str) {
+        self.see(label);
+        // Le même nom peut aussi se trouver plus bas dans une page : l'utilisateur clique ce qu'il voit.
+        let screen = self.harness.ctx.content_rect();
+        let found: Vec<_> = self.harness.get_all_by_label(label).collect();
+        found.iter().rev().find(|node| screen.contains(node.rect().center())).or(found.last()).unwrap().click_secondary();
+        self.settle();
+    }
+
+    /// Le temps que les animations finissent.
     fn settle(&mut self) {
         for _ in 0..14 {
             self.harness.step();
@@ -513,6 +523,11 @@ fn rejoint_un_jam_de_l_appli_spotify() {
     world.spotify.start_jam("tom");
     let mut window = Window::open(lea.core);
     window.see("Lire ce qu'écoute Malik");
+    window.menu("Lire ce qu'écoute Malik");
+    window.click("Voir son profil");
+    window.see("Playlists publiques");
+    window.see("Lire son dernier titre");
+    window.capture("35-profil");
     window.click("Jam");
     window.write("Lien du Jam", JAM_LINK);
     window.capture("32-jam-lien");
