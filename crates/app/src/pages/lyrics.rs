@@ -1,12 +1,14 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::style::ScrollAnimation;
-use eframe::egui::{Align, CursorIcon, Frame, Margin, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2};
+use eframe::egui::{Align, CursorIcon, Direction, Frame, Margin, Role, ScrollArea, Sense, Shape, Ui, WidgetInfo, vec2};
+use unisson_core::model::Track;
 use unisson_core::{Command, Line, Remote, Wanted};
 
 use crate::cx::Cx;
 use crate::icons;
-use crate::theme::{music, SOFT, TEXT, icon, mix, title};
+use crate::theme::{SOFT, TEXT, icon, mix, music, title};
+use crate::transport::Tint;
 use crate::widgets::{empty, loaded, rows};
 
 /// Une ligne s'allume un peu avant d'être chantée, le temps de la lire.
@@ -20,9 +22,29 @@ pub struct Lyrics {
     /// Dernière ligne amenée au centre.
     followed: Option<usize>,
     scrolled_at: f64,
+    tint: Tint,
+}
+
+/// De quoi trouver les paroles d'un titre.
+pub fn wanted(track: &Track) -> Wanted {
+    Wanted {
+        name: track.name.clone(),
+        artist: track.artists.first().map(|artist| artist.name.clone()).unwrap_or_default(),
+        album: track.album.as_ref().map(|album| album.name.clone()).unwrap_or_default(),
+        duration_ms: track.duration_ms,
+    }
 }
 
 impl Lyrics {
+    /// La page entière, sur la couleur de la pochette.
+    pub fn page(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let panel = cx.look.panel;
+        let tone = self.tint.follow(ui, cx, panel, 0.5);
+        let area = ui.max_rect();
+        ui.painter().add(Shape::gradient_rect(area, Direction::TopDown, [tone, mix(tone, panel, 0.6)]));
+        self.ui(ui, cx);
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let state = std::sync::Arc::clone(&cx.state);
         let Some(track) = &state.player.track else {
@@ -32,13 +54,7 @@ impl Lyrics {
             return empty(ui, "Pas de paroles pour un podcast", "");
         }
         if self.lines.as_ref().is_none_or(|(uri, _)| *uri != track.uri) {
-            let wanted = Wanted {
-                name: track.name.clone(),
-                artist: track.artists.first().map(|artist| artist.name.clone()).unwrap_or_default(),
-                album: track.album.as_ref().map(|album| album.name.clone()).unwrap_or_default(),
-                duration_ms: track.duration_ms,
-            };
-            self.lines = Some((track.uri.clone(), cx.core.lyrics(wanted)));
+            self.lines = Some((track.uri.clone(), cx.core.lyrics(wanted(track))));
             self.followed = None;
         }
         let Some((_, lines)) = &self.lines else { return };

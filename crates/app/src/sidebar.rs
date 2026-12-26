@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, CursorIcon, DragAndDrop, Id, Key, Popup, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Color32, CursorIcon, DragAndDrop, Id, Key, Popup, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    pos2, vec2,
 };
-use unisson_core::{Command, Folder, LibrarySort, LibraryView};
 use unisson_core::model::{Card, Kind};
+use unisson_core::{Command, Folder, LibrarySort, LibraryView};
 
 use crate::cards::{card_menu, card_route, picture, play_card, put_in_folder};
 use crate::cx::{Cx, Dragged};
@@ -14,7 +15,7 @@ use crate::dialogs::Dialog;
 use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
-use crate::theme::{music, ON_MUSIC, PANEL, PEOPLE, quick, RAISED, SOFT, TEXT, body, mix, strong, title};
+use crate::theme::{ON_MUSIC, PEOPLE, RAISED, SOFT, TEXT, body, mix, music, quick, strong, title};
 use crate::widgets::{self, IconButton, menu, menu_item, menu_separator, paint_icon, paint_line};
 
 pub const NARROW: f32 = 76.0;
@@ -648,7 +649,8 @@ mod tests {
     #[test]
     fn range_les_epingles_puis_les_dossiers() {
         let uri = |name: &str| format!("spotify:playlist:{name}");
-        let folder = |name: &str, items: &[&str], open| Folder { name: name.into(), items: items.iter().map(|item| uri(item)).collect(), open };
+        let folder =
+            |name: &str, items: &[&str], open| Folder { name: name.into(), items: items.iter().map(|item| uri(item)).collect(), open };
         let mut made = Made {
             revisions: [0; 5],
             recent: 0,

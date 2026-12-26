@@ -27,7 +27,7 @@ use unisson_core::model::Kind;
 
 pub use self::chunks::Chunks;
 pub use self::home::liked_art;
-pub use self::lyrics::Lyrics;
+pub use self::lyrics::{Lyrics, wanted};
 pub use self::search::{Target, target};
 use crate::cx::Cx;
 
@@ -144,7 +144,7 @@ impl Page {
             ui.ctx().request_repaint();
         }
         if let View::Lyrics(lyrics) = &mut self.view {
-            return lyrics.ui(&mut ui, cx);
+            return lyrics.page(&mut ui, cx);
         }
         ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
             Frame::NONE.inner_margin(Margin { left: 28, right: 28, top: 12, bottom: 48 }).show(ui, |ui| match &mut self.view {

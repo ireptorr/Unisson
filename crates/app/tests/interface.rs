@@ -98,6 +98,15 @@ impl Window {
         self.click(label);
     }
 
+    /// Fait défiler la page du milieu.
+    fn scroll(&mut self, down: f32) {
+        let center = self.harness.ctx.content_rect().center();
+        self.harness.hover_at(center);
+        self.harness.step();
+        self.wheel(vec2(0.0, -down));
+        self.settle();
+    }
+
     fn wheel(&self, delta: Vec2) {
         let (unit, phase, source) = (MouseWheelUnit::Point, TouchPhase::Move, MouseWheelSource::Wheel);
         self.harness.event(Event::MouseWheel { unit, delta, phase, source, modifiers: Modifiers::NONE });
@@ -160,6 +169,7 @@ fn propose_de_redemarrer_sur_la_nouvelle_version() {
     world.log_in(&lea);
     let mut window = Window::open(lea.core);
     window.see("Unisson 9.0.0 est installé. Il s'ouvrira au prochain lancement.");
+    window.click("Compte");
     window.click("Réglages");
     window.see("Redémarrer maintenant");
     window.capture("mise-a-jour");
@@ -191,6 +201,8 @@ fn parcourt_la_bibliotheque_et_lit() {
     window.see("Pour cuisiner");
     window.capture("14-choix-playlist");
     window.click("Pour cuisiner");
+    // La playlist du faux Spotify contient déjà ce titre : Unisson le dit avant d'ajouter.
+    window.click("Ajouter quand même");
     window.until("ajout confirmé", |window| window.state().notices.iter().any(|notice| notice.text.contains("Pour cuisiner")));
     assert!(world.spotify.calls().iter().any(|call| call.starts_with("lea POST playlists/") && call.ends_with("/items")));
 
@@ -200,7 +212,7 @@ fn parcourt_la_bibliotheque_et_lit() {
     window.see("Lire Nuit blanche");
     window.capture("15-likes");
 
-    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
     window.settle();
     window.write("Rechercher", "marée");
     window.see("Lise Aubin");
@@ -235,11 +247,14 @@ fn explore_le_catalogue() {
     window.see("Titres populaires");
     window.see("Rives");
     window.capture("30-artiste");
+    window.scroll(400.0);
     window.click("Singles et EP");
     window.see("Plein sud");
+    window.scroll(-2000.0);
     window.click("Suivre");
     window.see("Ne plus suivre");
     window.capture("31-artiste-suivi");
+    window.scroll(400.0);
     window.click("Plein sud");
     window.see("Plus de Marius K");
     window.capture("32-album");
@@ -247,8 +262,9 @@ fn explore_le_catalogue() {
     window.choose_shelf("Podcasts");
     window.click("Face B");
     window.see("Épisodes");
-    window.see("Lire 28. Une voix au téléphone");
     window.capture("33-podcast");
+    window.scroll(300.0);
+    window.see("Lire 28. Une voix au téléphone");
     window.click("Lire 30. Le studio sous la gare");
     window.until("épisode lancé", |window| window.state().player.track.as_ref().is_some_and(|track| track.is_episode()));
     window.choose_shelf("Livres audio");
@@ -271,7 +287,7 @@ fn explore_le_catalogue() {
     window.see("Ta bibliothèque");
     window.capture("38-bibliotheque");
 
-    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
     window.see("Explorer par genre");
     window.capture("39-genres");
     window.write("Rechercher", "lise aubin");
@@ -331,12 +347,15 @@ fn range_une_playlist_a_la_souris() {
     }
     window.capture("52-depot");
     window.harness.drop_at(to);
+    window.click("Ajouter quand même");
     window.until("ajouté ailleurs", |_| world.spotify.playlist(2).last() == Some(&uri(0)));
 
+    window.scroll(200.0);
     press(&mut window, "Lire Fenêtre ouverte", Modifiers::NONE);
     window.harness.key_press(Key::Delete);
     window.until("retiré", |_| !world.spotify.playlist(0).contains(&uri(4)));
 
+    window.scroll(-2000.0);
     window.click("Trier par titre");
     window.capture("53-tri");
     window.click("Filtrer la liste");
@@ -346,6 +365,7 @@ fn range_une_playlist_a_la_souris() {
     window.see("Nom");
     window.capture("55-modifier");
     window.click("Annuler");
+    window.click("Créer");
     window.click("Créer une playlist");
     window.write("Nom de la playlist", "Neuve");
     window.click("Créer");
@@ -483,9 +503,12 @@ fn vit_avec_ses_amis() {
     window.click("Tout le monde contrôle la lecture");
     tom.wait("droits donnés", |state| state.social.may_control());
 
+    window.click("Compte");
     window.click("Réglages");
     window.see("Supprimer mon compte d'amis");
     window.capture("26-reglages");
+    window.scroll(5000.0);
+    window.capture("26-reglages-fin");
     window.click("Supprimer mon compte d'amis");
     window.see("Annuler");
     window.capture("27-confirmation");
@@ -608,4 +631,152 @@ fn ecrit_dans_la_messagerie_de_spotify() {
     window.capture("40-envoyer");
     window.click("Malik");
     window.until("titre parti", |_| phone.between("lea", "malik").last().is_some_and(|(_, sent)| *sent == uri(2)));
+}
+
+#[test]
+fn visite_les_nouvelles_pages() {
+    const GO: Modifiers = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
+    let world = World::new();
+    write_listens(&world, "lea");
+    let lea = world.person("lea");
+    lea.core.send(Command::Prefer(Preferences::default()));
+    lea.core.send(Command::AllowSpotifyJams(true));
+    lea.core.send(Command::SpotifyJam(SpotifyJamAsk::Login));
+    world.approve_jams(&lea);
+    let mut window = Window::open(lea.core);
+    window.see("Conçu pour toi");
+    window.capture("70-accueil");
+    window.scroll(700.0);
+    window.capture("71-accueil-suite");
+    window.scroll(900.0);
+    window.capture("72-accueil-fin");
+    let visits = [
+        (Key::M, "Conçu pour toi", "73-mixes"),
+        (Key::C, "Titres du moment", "74-tendances"),
+        (Key::Num3, "Ta bibliothèque", "75-artistes"),
+    ];
+    for (key, seen, name) in visits {
+        window.harness.key_press_modifiers(GO, key);
+        window.see(seen);
+        window.capture(name);
+    }
+    for (label, seen, name) in [
+        ("Profil", "Tes artistes du mois", "76-profil"),
+        ("Écoutés récemment", "Tous tes appareils", "77-historique"),
+        ("Tes statistiques", "7 jours", "78-statistiques"),
+    ] {
+        window.click("Compte");
+        window.click(label);
+        window.see(seen);
+        window.capture(name);
+    }
+    window.click("Parcourir");
+    window.click("Rap français");
+    window.see("Titres");
+    window.capture("79-genre");
+    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    window.write("Aller à", "nuit");
+    window.capture("80-palette");
+    window.harness.key_press(Key::Escape);
+    window.settle();
+
+    // Un dossier, puis une playlist dedans, puis les autres affichages.
+    window.click("Créer");
+    window.click("Créer un dossier");
+    window.write("Nom du dossier", "Soirées");
+    window.click("Créer");
+    window.see("Soirées");
+    window.menu("Route de nuit");
+    window.capture("81-menu-carte");
+    window.click("Épingler");
+    window.until("épinglée", |window| window.state().session.preferences.pins.len() == 1);
+    window.menu("Pour cuisiner");
+    window.click("Ranger dans un dossier");
+    window.click("Soirées");
+    window.until("rangée", |window| window.state().session.preferences.folders[0].items.len() == 1);
+    window.capture("82-dossier");
+    for (view, name) in [("Grille", "83-grille"), ("Liste compacte", "84-compacte")] {
+        window.click("Trier et afficher");
+        window.click(view);
+        window.capture(name);
+    }
+}
+
+#[test]
+fn montre_ce_que_spotify_dit_d_un_artiste() {
+    let world = World::new();
+    let lea = world.person("lea");
+    lea.core.send(Command::Prefer(Preferences::default()));
+    lea.core.send(Command::AllowSpotifyJams(true));
+    lea.core.send(Command::SpotifyJam(SpotifyJamAsk::Login));
+    world.approve_jams(&lea);
+    let mut window = Window::open(lea.core);
+    window.see("Conçu pour toi");
+    window.click("Artistes");
+    window.click("Lise Aubin");
+    window.see("Les fans écoutent aussi");
+    window.capture("90-artiste");
+    window.scroll(5000.0);
+    window.capture("91-artiste-fin");
+    window.click("Tout afficher");
+    window.click("Route de nuit");
+    window.see("Lire Verre et sel");
+    window.scroll(5000.0);
+    window.scroll(5000.0);
+    window.see("Titres recommandés");
+    window.scroll(5000.0);
+    window.capture("92-recommandations");
+    window.scroll(-9000.0);
+
+    // Deux titres choisis passent devant la suite de la playlist, et se retirent.
+    window.click("Lire Verre et sel");
+    window.click("Options pour Marée haute");
+    window.click("Ajouter à la file");
+    window.click("Options pour Le quai");
+    window.click("Lire ensuite");
+    window.until("file remplie", |window| window.state().plan.len() == 2);
+    assert_eq!(window.state().plan[0].track.name, "Le quai");
+    window.click("À suivre");
+    window.see("Ajoutés à la file");
+    window.capture("93-file");
+    window.click("Tout enlever");
+    window.until("file vidée", |window| window.state().plan.is_empty());
+    window.click("Lecture en cours");
+    window.see("Voir les paroles");
+    window.capture("94-lecture");
+    let panel = window.harness.get_by_label("Voir les paroles").rect().center();
+    window.harness.hover_at(panel);
+    window.wheel(vec2(0.0, -3000.0));
+    window.see("Tous les crédits");
+    window.capture("95-lecture-suite");
+    window.click("Tous les crédits");
+    window.see("Fermer");
+    window.capture("96-credits");
+}
+
+/// Quelques semaines d'écoute, pour que les statistiques aient de quoi montrer.
+fn write_listens(world: &World, name: &str) {
+    let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
+    let hour = 3_600_000;
+    let songs = [("Nuit blanche", "Lise Aubin", 1), ("Le quai", "Halo Sud", 2), ("Verre et sel", "Marius K", 3)];
+    let lines: String = (0..160_u64)
+        .rev()
+        .map(|index| {
+            let (title, artist, number) = songs[usize::try_from(index * index % 7 % 3).unwrap()];
+            let at = now - index * hour * 5 - index % 4 * hour;
+            let listen = unisson_core::Listen {
+                at,
+                heard_ms: 170_000 + index * 400,
+                uri: uri(number),
+                name: title.to_owned(),
+                artists: vec![unisson_core::model::Named { id: None, name: artist.to_owned() }],
+                album: None,
+                image: None,
+                duration_ms: 200_000,
+            };
+            serde_json::to_string(&listen).unwrap() + "\n"
+        })
+        .collect();
+    std::fs::create_dir_all(world.folder.join(name)).unwrap();
+    std::fs::write(world.folder.join(name).join("ecoutes.jsonl"), lines).unwrap();
 }

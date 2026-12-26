@@ -14,7 +14,7 @@ use crate::format::{count, long_duration};
 use crate::icons;
 use crate::pictures::Size;
 use crate::side::{about, date, facts};
-use crate::theme::{LINE, music, quick, RAISED, SOFT, TEXT, body, strong};
+use crate::theme::{LINE, RAISED, SOFT, TEXT, body, music, quick, strong};
 use crate::tracks::track_menu;
 use crate::widgets::{self, IconButton, Tone, button, empty, heading, loaded, menu, menu_item, page_title};
 

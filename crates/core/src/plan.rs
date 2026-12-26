@@ -20,6 +20,8 @@ pub struct Planned {
 pub struct Plan {
     items: Arc<Vec<Planned>>,
     next: u64,
+    /// Parmi les titres confiés, ceux qu'un « suivant » vient de faire passer.
+    passing: usize,
 }
 
 impl Plan {
@@ -111,11 +113,20 @@ impl Plan {
         items.insert(at, item);
     }
 
-    /// Le titre en cours a changé : s'il vient d'ici, il quitte la file.
-    pub fn played(&mut self, is_playing: impl Fn(&str) -> bool) {
+    /// Un « suivant » part : le premier titre confié est consommé, même si son passage est trop bref pour être vu.
+    pub fn skipped(&mut self) {
+        self.passing = (self.passing + 1).min(self.sent());
+    }
+
+    /// Le titre en cours a changé : s'il vient d'ici, il quitte la file. Sinon les titres confiés sont déjà
+    /// passés, sauf si l'utilisateur a lancé autre chose : Spotify les garde alors pour après.
+    pub fn played(&mut self, launched: bool, is_playing: impl Fn(&str) -> bool) {
         let sent = self.sent();
-        if let Some(at) = self.items[..sent].iter().position(|item| is_playing(&item.track.uri)) {
-            Arc::make_mut(&mut self.items).drain(..=at);
+        let seen = self.items[..sent].iter().position(|item| is_playing(&item.track.uri));
+        let gone = seen.map_or(if launched { self.passing } else { sent }, |at| at + 1);
+        self.passing = self.passing.saturating_sub(gone);
+        if gone > 0 {
+            Arc::make_mut(&mut self.items).drain(..gone);
         }
     }
 
@@ -167,7 +178,22 @@ mod tests {
         assert_eq!(names(&plan), "acyzb");
         plan.drop_automatic();
         assert_eq!(names(&plan), "ac");
-        plan.played(|uri| uri == "a");
+        plan.played(false, |uri| uri == "a");
+        assert_eq!(names(&plan), "c");
+    }
+
+    #[test]
+    fn un_titre_confie_ne_bloque_jamais_la_file() {
+        let mut plan = Plan::default();
+        plan.last(["a", "b", "c"].map(track));
+        plan.send();
+        plan.played(true, |uri| uri == "x");
+        assert_eq!(names(&plan), "abc", "Spotify le joue après la nouvelle liste");
+        plan.skipped();
+        plan.played(true, |uri| uri == "x");
+        assert_eq!(names(&plan), "bc", "passé sans être vu");
+        plan.send();
+        plan.played(false, |uri| uri == "x");
         assert_eq!(names(&plan), "c");
     }
 

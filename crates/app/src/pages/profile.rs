@@ -40,7 +40,11 @@ impl Profile {
         };
         let shelf = cx.shelf;
         let mine: Vec<Card> = shelf.playlists.items.iter().filter(|card| card.detail == me.name).cloned().collect();
-        let facts = format!("{} · {}", count(mine.len(), "playlist"), count(shelf.artists.items.len(), "artiste suivi").replace("artiste suivis", "artistes suivis"));
+        let facts = format!(
+            "{} · {}",
+            count(mine.len(), "playlist"),
+            count(shelf.artists.items.len(), "artiste suivi").replace("artiste suivis", "artistes suivis")
+        );
         let link = format!("https://open.spotify.com/user/{}", me.id);
         page_head(
             ui,

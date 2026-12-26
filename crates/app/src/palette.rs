@@ -119,8 +119,7 @@ fn found(cx: &Cx, text: &str) -> Vec<Entry> {
         let recent = cx.state.recent.iter().filter_map(|uri| shelf.find(uri)).take(5).cloned().map(Entry::Card);
         return recent.chain(actions()).collect();
     }
-    let mut ranked: Vec<(u8, Entry)> =
-        actions().into_iter().filter_map(|entry| Some((rank(entry.name(), &words)?, entry))).collect();
+    let mut ranked: Vec<(u8, Entry)> = actions().into_iter().filter_map(|entry| Some((rank(entry.name(), &words)?, entry))).collect();
     ranked.extend(cards.filter_map(|card| Some((rank(&card.name, &words)?, Entry::Card(card.clone())))));
     ranked.sort_by_key(|(rank, _)| *rank);
     ranked.truncate(MOST);
@@ -156,10 +155,7 @@ impl Palette {
             let top = ui.cursor().top();
             #[allow(clippy::cast_precision_loss)]
             if up || down {
-                let line = Rect::from_min_size(
-                    pos2(ui.cursor().left(), top + ROW * self.chosen as f32),
-                    vec2(10.0, ROW),
-                );
+                let line = Rect::from_min_size(pos2(ui.cursor().left(), top + ROW * self.chosen as f32), vec2(10.0, ROW));
                 ui.scroll_to_rect(line, None);
             }
             widgets::visible_rows(ui, entries.len(), ROW, |ui, index, rect| {
@@ -183,9 +179,7 @@ impl Palette {
                 } else {
                     widgets::paint_icon(ui, center, icon, 18.0, SOFT);
                 }
-                response.widget_info(|| {
-                    WidgetInfo::labeled(Role::Button, true, &name)
-                });
+                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
                 widgets::paint_line(ui, pos2(rect.left() + 58.0, center.y), &name, strong(14.5), TEXT, rect.width() - 160.0);
                 let right = pos2(rect.right() - 14.0, center.y);
                 ui.painter().text(right, Align2::RIGHT_CENTER, kind, body(13.0), SOFT);

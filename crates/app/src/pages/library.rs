@@ -3,7 +3,7 @@ use unisson_core::model::Kind;
 
 use crate::cards::cards;
 use crate::cx::{Ask, Cx};
-use crate::theme::{LINE, music, SOFT, TEXT, mix, strong};
+use crate::theme::{LINE, SOFT, TEXT, mix, music, strong};
 use crate::widgets::{empty, failed, page_title, skeleton};
 
 const TABS: [(Kind, &str, &str); 5] = [

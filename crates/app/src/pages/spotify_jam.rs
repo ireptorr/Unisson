@@ -6,7 +6,7 @@ use unisson_protocol::Profile;
 
 use crate::cx::Cx;
 use crate::format::count;
-use crate::theme::{GROUND, PANEL, SOFT, TEXT, strong, title};
+use crate::theme::{GROUND, SOFT, TEXT, strong, title};
 use crate::widgets::{self, Tone, bar, button, button_enabled, heading, text_field};
 
 const RISK: &str = "Spotify n'ouvre ses Jams et l'activité de tes amis à aucune autre appli. Unisson passe donc par des adresses internes, ce que ses règles interdisent : ton compte peut être suspendu, et cette fonction peut cesser de marcher à tout moment.";
@@ -53,7 +53,7 @@ impl SpotifyJams {
             return true;
         }
         ui.add_space(8.0);
-        Frame::NONE.fill(PANEL).corner_radius(16).inner_margin(24).show(ui, |ui| {
+        Frame::NONE.fill(crate::theme::WELL).corner_radius(16).inner_margin(24).show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
             ui.label(RichText::new("Jam Spotify").font(title(20.0)));
             match jam.step {

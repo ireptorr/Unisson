@@ -135,6 +135,7 @@ fn millis(value: f64) -> Duration {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum PageEvent {
     Token,
     Ready { device: String },

@@ -89,7 +89,10 @@ impl Home {
         halo(ui, Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 130.0)), glow, panel);
 
         let name = cx.shelf.me().map(|me| me.name.split_whitespace().next().unwrap_or_default().to_owned());
-        page_title(ui, &name.filter(|name| !name.is_empty()).map_or_else(|| greeting().to_owned(), |name| format!("{} {name}", greeting())));
+        page_title(
+            ui,
+            &name.filter(|name| !name.is_empty()).map_or_else(|| greeting().to_owned(), |name| format!("{} {name}", greeting())),
+        );
         bar(ui, |ui| {
             for (filter, label) in [(Filter::All, "Tout"), (Filter::Music, "Musique"), (Filter::Podcasts, "Podcasts")] {
                 if chip(ui, label, self.filter == filter).clicked() {
@@ -338,7 +341,11 @@ fn shortcut(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, card: Option<&Card>) -
         let label = format!("{} {}", if here { "Mettre en pause" } else { "Lancer" }, card.name);
         let center = pos2(rect.right() - 30.0, rect.center().y);
         if widgets::play_circle(ui, center, 19.0, id.with("lire"), &label, here).clicked() {
-            if here { cx.send(Command::Toggle) } else { play_card(cx, card) }
+            if here {
+                cx.send(Command::Toggle)
+            } else {
+                play_card(cx, card)
+            }
             return Some(tone);
         }
     } else if playing && !cx.state.player.paused {

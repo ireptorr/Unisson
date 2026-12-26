@@ -715,10 +715,17 @@ impl Conductor {
                 self.plan.refused(id);
                 self.notify(Failure::from(error).to_string());
             }
-            Input::Skip => self.order(PageOrder::Next),
+            Input::Skip => {
+                self.plan.skipped();
+                self.order(PageOrder::Next);
+            }
             Input::Radio { seed, tracks } => self.start_radio(seed, tracks),
             Input::ForQueue { tracks, first } => {
-                if first { self.play_next(tracks.into()) } else { self.enqueue_all(tracks.into()) }
+                if first {
+                    self.play_next(tracks.into())
+                } else {
+                    self.enqueue_all(tracks.into())
+                }
             }
             Input::Duplicates(duplicates) => self.state.duplicates = Some(Arc::new(duplicates)),
             Input::Following { uri, tracks, now } => self.following_found(&uri, tracks, now),
@@ -958,6 +965,7 @@ impl Conductor {
 
     fn change_player(&mut self, change: impl FnOnce(&mut crate::Player)) {
         let was_paused = self.state.player.paused;
+        let launched = self.state.player.starting;
         let before = self.state.player.track.as_ref().map(|track| track.uri.clone());
         change(&mut self.state.player);
         let player = &self.state.player;
@@ -975,7 +983,7 @@ impl Conductor {
         }
         if uri != before {
             let player = &self.state.player;
-            self.plan.played(|uri| player.is_current(uri));
+            self.plan.played(launched, |uri| player.is_current(uri));
         }
         self.count_listening();
         if uri != before || pause_changed {
@@ -1458,6 +1466,7 @@ impl Conductor {
             Command::Next if self.to_follow().is_some() => self.find_following(true),
             Command::Next => {
                 if !self.through_jam(JamAction::Next) && !self.control(Control::Next) {
+                    self.plan.skipped();
                     self.order(PageOrder::Next);
                 }
             }

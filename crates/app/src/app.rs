@@ -517,7 +517,8 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
 }
 
 fn home_button(ui: &Ui, cx: &mut Cx, center: Pos2, id: Id, on: bool) {
-    let response = ui.interact(Rect::from_center_size(center, vec2(46.0, 46.0)), id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let response =
+        ui.interact(Rect::from_center_size(center, vec2(46.0, 46.0)), id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Accueil"));
     let hover = ui.ctx().animate_bool_with_time(id.with("survol"), response.hovered(), theme::quick());
     ui.painter().circle_filled(center, 23.0 + hover, theme::mix(RAISED, theme::LINE, hover));

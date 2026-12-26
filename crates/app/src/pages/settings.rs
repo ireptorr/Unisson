@@ -1,18 +1,22 @@
-use eframe::egui::{Label, RichText, Ui};
-use unisson_core::{Command, LinkStatus, PlayerStatus};
+use eframe::egui::{Align, CursorIcon, Label, Layout, OpenUrl, Rect, RichText, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use unisson_core::{Accent, Command, LibrarySort, LibraryView, LinkStatus, PlayerStatus, StartPage};
 use unisson_protocol::ClientMessage;
 
+use super::Route;
 use crate::cx::Cx;
 use crate::dialogs::Dialog;
-use crate::theme::{SOFT, strong};
-use crate::widgets::{Tone, bar, button, checkbox, code, heading, hint, page_title, text_field};
+use crate::format::count;
+use crate::theme::{ACCENTS, LINE, SOFT, TEXT, accent_color, body, music, strong};
+use crate::widgets::{self, Tone, bar, button, checkbox, code, heading, hint, page_title, text_field};
 
 const FIELD: f32 = 380.0;
+const LINE_WIDTH: f32 = 780.0;
 
 pub struct Settings {
     client_id: ClientId,
     server: String,
     advanced: bool,
+    search: String,
 }
 
 /// Champ du Client ID, commun à l'accueil et aux réglages.
@@ -48,25 +52,88 @@ fn wrapped_hint(ui: &mut Ui, text: &str) {
     });
 }
 
+/// Une ligne de réglage : son nom et une phrase à gauche, sa commande à droite.
+/// Une recherche en cours cache celles qui ne la concernent pas.
+struct Lines<'a> {
+    words: &'a str,
+}
+
+impl Lines<'_> {
+    fn heading(&self, ui: &mut Ui, text: &str) {
+        if self.words.is_empty() {
+            heading(ui, text);
+        }
+    }
+
+    fn line(&self, ui: &mut Ui, name: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
+        if !self.words.is_empty() && !format!("{name} {detail}").to_lowercase().contains(self.words) {
+            return;
+        }
+        let width = ui.available_width().min(LINE_WIDTH);
+        let words = (!detail.is_empty()).then(|| widgets::rows(ui, detail, body(13.0), SOFT, width - 270.0, 3));
+        let below = words.as_ref().map_or(0.0, |words| words.size().y);
+        let (_, rect) = ui.allocate_space(vec2(width, (34.0 + below).max(46.0)));
+        let middle = rect.center().y;
+        let top = middle - (20.0 + below) / 2.0;
+        widgets::paint_line(ui, pos2(rect.left(), top + 9.0), name, strong(14.5), TEXT, width - 260.0);
+        if let Some(words) = words {
+            ui.painter().galley(pos2(rect.left(), top + 21.0), words, SOFT);
+        }
+        let place = Rect::from_min_max(pos2(rect.right() - 250.0, middle - 19.0), pos2(rect.right(), middle + 19.0));
+        let layout = Layout::right_to_left(Align::Center);
+        control(&mut ui.new_child(UiBuilder::new().max_rect(place).layout(layout).id_salt(name)));
+    }
+
+    fn switch(&self, ui: &mut Ui, name: &str, detail: &str, on: bool, change: impl FnOnce()) {
+        self.line(ui, name, detail, |ui| {
+            if widgets::switch(ui, on, name) {
+                change();
+            }
+        });
+    }
+
+    fn choice<T: Copy + PartialEq>(&self, ui: &mut Ui, name: &str, detail: &str, now: T, all: &[(T, &str)], change: impl FnOnce(T)) {
+        self.line(ui, name, detail, |ui| {
+            if let Some(chosen) = widgets::choice(ui, name, now, all) {
+                change(chosen);
+            }
+        });
+    }
+
+    fn action(&self, ui: &mut Ui, name: &str, detail: &str, text: &str, tone: Tone) -> bool {
+        let mut clicked = false;
+        self.line(ui, name, detail, |ui| clicked = button(ui, text, tone).clicked());
+        clicked
+    }
+}
+
+const ZOOMS: [(u16, &str); 8] =
+    [(80, "80 %"), (90, "90 %"), (100, "100 %"), (110, "110 %"), (125, "125 %"), (150, "150 %"), (175, "175 %"), (200, "200 %")];
+
 impl Settings {
     pub fn new(cx: &Cx) -> Self {
-        Self { client_id: ClientId::new(cx), server: cx.state.session.server.clone().unwrap_or_default(), advanced: false }
+        Self {
+            client_id: ClientId::new(cx),
+            server: cx.state.session.server.clone().unwrap_or_default(),
+            advanced: false,
+            search: String::new(),
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         page_title(ui, "Réglages");
-        heading(ui, "Compte Spotify");
-        if cx.state.session.outdated {
-            wrapped_hint(ui, "Reconnecte-toi une fois pour reprendre tes podcasts où tu t'es arrêté et changer l'image de tes playlists.");
+        text_field(ui, &mut self.search, "Chercher un réglage", "Chercher un réglage", 300.0);
+        let words = self.search.trim().to_lowercase();
+        let lines = Lines { words: &words };
+        account(ui, cx, &lines);
+        playing(ui, cx, &lines);
+        display(ui, cx, &lines);
+        library(ui, cx, &lines);
+        listening(ui, cx, &lines);
+        application(ui, cx, &lines);
+        if !words.is_empty() {
+            return;
         }
-        bar(ui, |ui| {
-            if cx.state.session.outdated && button(ui, "Autoriser", Tone::Main).clicked() {
-                cx.send(Command::Login);
-            }
-            if button(ui, "Se déconnecter", Tone::Quiet).clicked() {
-                cx.send(Command::Logout);
-            }
-        });
 
         super::spotify_jam::settings(ui, cx);
 
@@ -79,22 +146,6 @@ impl Settings {
             }
         }
 
-        heading(ui, "Application");
-        let minimizes = cx.state.session.preferences.close_minimizes;
-        if checkbox(ui, minimizes, "Fermer la fenêtre la réduit, sans couper la musique") {
-            cx.prefer(|preferences| preferences.close_minimizes = !minimizes);
-        }
-        #[cfg(windows)]
-        {
-            let starts = unisson_windows::autostart::enabled();
-            if checkbox(ui, starts, "Lancer Unisson au démarrage de Windows") && !unisson_windows::autostart::set(!starts) {
-                cx.send(Command::Notify("Windows a refusé ce réglage.".to_owned()));
-            }
-        }
-        if button(ui, "Raccourcis clavier", Tone::Quiet).clicked() {
-            cx.open(Dialog::Shortcuts);
-        }
-
         heading(ui, "À propos");
         let player = match cx.state.player.status {
             PlayerStatus::Ready => "prêt",
@@ -104,7 +155,10 @@ impl Settings {
         };
         ui.label(format!("Unisson {}. Lecteur Spotify : {player}.", env!("CARGO_PKG_VERSION")));
         crate::update::settings(ui, cx);
-        hint(ui, "Projet indépendant, sans lien avec Spotify AB. Paroles de LRCLIB.");
+        wrapped_hint(
+            ui,
+            "Projet indépendant, sans lien avec Spotify AB. Paroles de LRCLIB. Suggestions de ListenBrainz et MusicBrainz, présentations de Wikipédia.",
+        );
 
         ui.add_space(16.0);
         if button(ui, if self.advanced { "Masquer les réglages avancés" } else { "Réglages avancés" }, Tone::Quiet).clicked() {
@@ -168,5 +222,175 @@ impl Settings {
                 command: Command::Social(ClientMessage::DeleteAccount),
             });
         }
+    }
+}
+
+fn account(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
+    lines.heading(ui, "Compte");
+    let name = cx.shelf.me().map(|me| me.name.clone()).unwrap_or_default();
+    if cx.state.session.outdated {
+        let detail = "Reconnecte-toi une fois pour reprendre tes podcasts où tu t'es arrêté et changer l'image de tes playlists.";
+        if lines.action(ui, "Autorisation à renouveler", detail, "Autoriser", Tone::Main) {
+            cx.send(Command::Login);
+        }
+    }
+    if lines.action(ui, "Profil", &name, "Voir", Tone::Quiet) {
+        cx.go(Route::Profile);
+    }
+    if lines.action(ui, "Abonnement et mot de passe", "Sur le site de Spotify.", "Ouvrir", Tone::Quiet) {
+        ui.ctx().open_url(OpenUrl::new_tab("https://www.spotify.com/account/overview/"));
+    }
+    if lines.action(ui, "Se déconnecter", "Ta bibliothèque reste chez Spotify.", "Se déconnecter", Tone::Quiet) {
+        cx.send(Command::Logout);
+    }
+}
+
+fn playing(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
+    let now = cx.state.session.preferences.clone();
+    lines.heading(ui, "Lecture");
+    lines.switch(
+        ui,
+        "Lecture automatique",
+        "Quand ta musique s'arrête, des titres du même genre prennent la suite.",
+        now.autoplay,
+        || cx.prefer(|preferences| preferences.autoplay = !now.autoplay),
+    );
+    lines.switch(ui, "Autoriser les titres explicites", "Éteint, ils sont grisés et sautés.", !now.hide_explicit, || {
+        cx.prefer(|preferences| preferences.hide_explicit = !now.hide_explicit)
+    });
+    lines.switch(
+        ui,
+        "Afficher le temps restant",
+        "À la place de la durée du titre. Un clic dessus change aussi.",
+        now.remaining_time,
+        || cx.prefer(|preferences| preferences.remaining_time = !now.remaining_time),
+    );
+    lines.line(
+        ui,
+        "Qualité, égaliseur, fondu et normalisation",
+        "Le lecteur officiel que Spotify donne aux autres applications les règle seul. Unisson ne peut pas y toucher.",
+        |ui| {
+            let (_, rect) = ui.allocate_space(vec2(110.0, 30.0));
+            widgets::paint_line(ui, rect.left_center(), "Automatique", strong(13.5), SOFT, 110.0);
+        },
+    );
+}
+
+fn display(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
+    let now = cx.state.session.preferences.clone();
+    lines.heading(ui, "Affichage");
+    lines.line(ui, "Couleur d'accent", "« Pochette » suit le titre en cours.", |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (accent, name) in ACCENTS.into_iter().rev() {
+            if swatch(ui, accent, name, now.accent == accent) {
+                cx.prefer(|preferences| preferences.accent = accent);
+            }
+        }
+    });
+    lines.switch(ui, "Ambiance", "La fenêtre prend la couleur de la pochette en cours.", now.ambience, || {
+        cx.prefer(|preferences| preferences.ambience = !now.ambience)
+    });
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let zoom = (now.zoom * 100.0).round() as u16;
+    lines.choice(ui, "Taille de l'interface", "Aussi avec Ctrl + plus ou moins.", zoom, &ZOOMS, |zoom| {
+        cx.prefer(|preferences| preferences.zoom = f32::from(zoom) / 100.0);
+    });
+    lines.switch(ui, "Réduire les animations", "Moins de mouvement, les changements sont immédiats.", now.reduced_motion, || {
+        cx.prefer(|preferences| preferences.reduced_motion = !now.reduced_motion)
+    });
+    lines.switch(ui, "Listes de titres compactes", "Une ligne par titre, sans pochette.", now.compact_tracks, || {
+        cx.prefer(|preferences| preferences.compact_tracks = !now.compact_tracks)
+    });
+}
+
+/// Pastille de couleur. Vrai si elle vient d'être choisie.
+fn swatch(ui: &mut Ui, accent: Accent, name: &str, on: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+    let center = rect.center();
+    if accent == Accent::Cover {
+        // Un disque : cette couleur change avec la musique.
+        ui.painter().circle_filled(center, 11.0, LINE);
+        ui.painter().circle_filled(center, 4.0, music());
+    } else {
+        ui.painter().circle_filled(center, 11.0, accent_color(accent, None));
+    }
+    if on || response.hovered() {
+        ui.painter().circle_stroke(center, 14.5, Stroke::new(2.0, if on { TEXT } else { SOFT }));
+    }
+    widgets::focus_ring(ui, &response, rect, 16);
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name).clicked()
+}
+
+fn library(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
+    let now = cx.state.session.preferences.clone();
+    lines.heading(ui, "Bibliothèque");
+    let views = [(LibraryView::Compact, "Liste compacte"), (LibraryView::List, "Liste"), (LibraryView::Grid, "Grille")];
+    lines.choice(ui, "Présentation", "Celle de la colonne de gauche.", now.library_view, &views, |view| {
+        cx.prefer(|preferences| preferences.library_view = view);
+    });
+    let sorts = [
+        (LibrarySort::Played, "Écoutés récemment"),
+        (LibrarySort::Added, "Ajoutés récemment"),
+        (LibrarySort::Name, "Ordre alphabétique"),
+        (LibrarySort::Creator, "Par créateur"),
+    ];
+    lines.choice(ui, "Tri", "", now.library_sort, &sorts, |sort| cx.prefer(|preferences| preferences.library_sort = sort));
+}
+
+fn listening(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
+    let now = cx.state.session.preferences.clone();
+    lines.heading(ui, "Suggestions et historique");
+    lines.switch(
+        ui,
+        "Suggestions libres",
+        "Tendances, artistes proches et présentations viennent de bases publiques. Elles ne reçoivent que des noms d'artistes et de titres, jamais ton compte.",
+        now.discover,
+        || cx.prefer(|preferences| preferences.discover = !now.discover),
+    );
+    lines.switch(
+        ui,
+        "Garder mon historique d'écoute",
+        "Sur ton ordinateur seulement. Il sert à l'historique et aux statistiques.",
+        now.keep_listens,
+        || cx.prefer(|preferences| preferences.keep_listens = !now.keep_listens),
+    );
+    let kept = count(cx.core.listens().len(), "écoute");
+    if lines.action(ui, "Effacer l'historique", &format!("{kept} pour l'instant."), "Effacer", Tone::Danger) {
+        cx.open(Dialog::Confirm {
+            title: "Effacer ton historique ?".to_owned(),
+            text: "Les écoutes gardées par Unisson et tes statistiques sont effacées de cet ordinateur. Spotify garde les siennes.",
+            action: "Effacer",
+            command: Command::ForgetListens,
+        });
+    }
+    if !now.searches.is_empty() && lines.action(ui, "Recherches récentes", &count(now.searches.len(), "recherche"), "Oublier", Tone::Quiet)
+    {
+        cx.prefer(|preferences| preferences.searches.clear());
+    }
+}
+
+fn application(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
+    let now = cx.state.session.preferences.clone();
+    lines.heading(ui, "Application");
+    let pages = [(StartPage::Home, "Accueil"), (StartPage::Library, "Bibliothèque"), (StartPage::Liked, "Titres likés")];
+    lines.choice(ui, "Page d'ouverture", "", now.start_page, &pages, |page| cx.prefer(|preferences| preferences.start_page = page));
+    #[cfg(windows)]
+    {
+        let starts = unisson_windows::autostart::enabled();
+        lines.switch(ui, "Lancer Unisson au démarrage de Windows", "", starts, || {
+            if !unisson_windows::autostart::set(!starts) {
+                cx.send(Command::Notify("Windows a refusé ce réglage.".to_owned()));
+            }
+        });
+    }
+    lines.switch(ui, "Ouvrir la fenêtre réduite", "Unisson démarre dans la barre des tâches.", now.start_minimized, || {
+        cx.prefer(|preferences| preferences.start_minimized = !now.start_minimized)
+    });
+    lines.switch(ui, "Fermer la fenêtre la réduit", "La musique continue au lieu de s'arrêter.", now.close_minimizes, || {
+        cx.prefer(|preferences| preferences.close_minimizes = !now.close_minimizes)
+    });
+    if lines.action(ui, "Raccourcis clavier", "Tous ceux de Spotify, et quelques autres.", "Voir", Tone::Quiet) {
+        cx.open(Dialog::Shortcuts);
     }
 }

@@ -14,7 +14,7 @@ use crate::icons;
 use crate::pages::Route;
 use crate::spotify_people;
 use crate::spotify_thread::ChatView;
-use crate::theme::{ON_MUSIC, PANEL, PEOPLE, quick, RAISED, SOFT, TEXT, body, strong, title};
+use crate::theme::{ON_MUSIC, PANEL, PEOPLE, RAISED, SOFT, TEXT, body, quick, strong, title};
 use crate::thread::ThreadView;
 use crate::widgets::{self, IconButton, Tone, button, menu, menu_item, menu_separator, paint_line};
 
@@ -97,8 +97,6 @@ impl People {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let area = ui.max_rect();
-        ui.painter().rect_filled(area, 0, PANEL);
         let state = Arc::clone(&cx.state);
         let social = &state.social;
         let reachable = matches!(social.status, LinkStatus::Online | LinkStatus::Connecting);

@@ -15,7 +15,7 @@ use crate::cx::Cx;
 use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
-use crate::theme::{self, DANGER, GROUND, LINE, music, ON_MUSIC, PANEL, PEOPLE, quick, RAISED, SOFT, TEXT, body, mix, strong, title};
+use crate::theme::{self, DANGER, GROUND, LINE, ON_MUSIC, PEOPLE, RAISED, SOFT, TEXT, body, mix, music, quick, strong, title};
 
 // --- Texte -----------------------------------------------------------------
 
@@ -221,7 +221,7 @@ pub fn heading_more(ui: &mut Ui, text: &str, more: &str) -> bool {
     let top = ui.cursor().top();
     heading(ui, text);
     let galley = ui.painter().layout_no_wrap(more.to_owned(), strong(13.5), SOFT);
-    let center = f32::midpoint(top + 26.0, ui.cursor().top());
+    let center = f32::midpoint(top + 26.0, ui.cursor().top() - 8.0);
     let rect = Rect::from_min_size(pos2(ui.max_rect().right() - galley.size().x, center - 12.0), vec2(galley.size().x, 24.0));
     let response = ui.interact(rect, ui.scope_id().with((text, more)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("{more} : {text}")));
@@ -290,6 +290,40 @@ pub fn checkbox(ui: &mut Ui, on: bool, text: &str) -> bool {
     ui.painter().galley(pos2(track.right() + 12.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
     focus_ring(ui, &response, rect.expand(3.0), 10);
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Interrupteur seul, dont le nom est écrit à côté.
+pub fn switch(ui: &mut Ui, on: bool, label: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 26.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, label));
+    let travel = ui.ctx().animate_bool_with_time(response.id.with("bascule"), on, if theme::calm() { 0.0 } else { 0.14 });
+    let hover = if response.hovered() { 0.15 } else { 0.0 };
+    ui.painter().rect_filled(rect, 13, mix(mix(LINE, music(), travel), TEXT, hover));
+    ui.painter().circle_filled(pos2(rect.left() + 13.0 + 18.0 * travel, rect.center().y), 9.5, mix(TEXT, ON_MUSIC, travel));
+    focus_ring(ui, &response, rect.expand(3.0), 16);
+    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Bouton qui montre le choix en cours et ouvre la liste des autres.
+pub fn choice<T: Copy + PartialEq>(ui: &mut Ui, label: &str, now: T, all: &[(T, &str)]) -> Option<T> {
+    let text = all.iter().find(|(value, _)| *value == now).map_or("Personnalisé", |(_, text)| text);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(13.5), TEXT);
+    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 48.0, 34.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{label} : {text}")));
+    ui.painter().rect_filled(rect, 8, if response.hovered() { LINE } else { RAISED });
+    ui.painter().galley(pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+    paint_icon(ui, pos2(rect.right() - 17.0, rect.center().y), icons::CHEVRON_DOWN, 15.0, SOFT);
+    focus_ring(ui, &response, rect, 8);
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let mut chosen = None;
+    menu(egui::Popup::menu(&response), |ui| {
+        for (value, text) in all {
+            if menu_item(ui, if *value == now { icons::CHECK } else { ' ' }, text, false) {
+                chosen = Some(*value);
+            }
+        }
+    });
+    chosen
 }
 
 /// Ligne d'un menu. Le menu se ferme de lui-même après un clic.
@@ -417,6 +451,16 @@ pub fn paint_cover(ui: &Ui, cx: &mut Cx, rect: Rect, url: Option<&str>, size: Si
     shown.is_some()
 }
 
+/// Photo large, recadrée par le haut pour garder les visages.
+pub fn banner(ui: &Ui, cx: &mut Cx, rect: Rect, url: Option<&str>, radius: f32) {
+    let shown = url.and_then(|url| cx.pictures.wide(ui.ctx(), cx.core, url, rect.width() / rect.height()));
+    ui.painter().rect_filled(rect, CornerRadius::same(round(radius)), RAISED);
+    let Some(shown) = shown else { return };
+    let shape =
+        egui::epaint::RectShape::filled(rect, CornerRadius::same(round(radius)), Color32::from_white_alpha(round(shown.alpha * 255.0)));
+    ui.painter().add(shape.with_texture(shown.texture, shown.uv));
+}
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn round(value: f32) -> u8 {
     value.round() as u8
@@ -532,7 +576,7 @@ pub fn visible_rows(ui: &mut Ui, count: usize, height: f32, mut draw: impl FnMut
 
 pub fn field_frame(ui: &Ui, rect: Rect, focused: bool, radius: u8) {
     let stroke = if focused { Stroke::new(2.0, PEOPLE) } else { Stroke::new(1.0, LINE) };
-    ui.painter().rect(rect, radius, PANEL, stroke, StrokeKind::Inside);
+    ui.painter().rect(rect, radius, theme::WELL, stroke, StrokeKind::Inside);
 }
 
 /// Champ d'une ligne. Rend vrai quand Entrée le valide.
@@ -555,7 +599,7 @@ pub fn text_field(ui: &mut Ui, text: &mut String, label: &str, placeholder: &str
         info
     });
     let stroke = if response.has_focus() { Stroke::new(2.0, PEOPLE) } else { Stroke::new(1.0, LINE) };
-    ui.painter().set(background, egui::epaint::RectShape::new(rect, 10, PANEL, stroke, StrokeKind::Inside));
+    ui.painter().set(background, egui::epaint::RectShape::new(rect, 10, theme::WELL, stroke, StrokeKind::Inside));
     let entered = response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
     (response, entered)
 }

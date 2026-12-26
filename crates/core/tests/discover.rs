@@ -74,7 +74,8 @@ fn la_file_se_range_et_la_musique_ne_s_arrete_pas() {
     lea.core.send(Command::Prefer(Preferences { autoplay: false, ..Preferences::default() }));
     lea.core.send(Command::Play { tracks: tracks[4..5].into(), start: 0, context: None });
     hears(&lea, 4);
-    lea.wait("sans suite", |state| state.player.is_current(&uri(4)) && state.plan.is_empty());
+    // Un titre court peut déjà avoir confié le suivant à Spotify, qui le garde.
+    lea.wait("sans suite", |state| state.player.is_current(&uri(4)) && state.plan.iter().all(|item| item.sent));
 }
 
 #[test]

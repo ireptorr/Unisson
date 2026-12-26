@@ -18,12 +18,16 @@ use crate::format::{self, duration};
 use crate::icons;
 use crate::pages::{Chunks, Route};
 use crate::pictures::Size;
-use crate::theme::{LINE, music, PEOPLE, quick, RAISED, SOFT, TEXT, body, mix, strong};
+use crate::theme::{LINE, PEOPLE, RAISED, SOFT, TEXT, body, mix, music, quick, strong};
 use crate::widgets::{self, IconButton, menu, menu_item, menu_separator, paint_icon, paint_line, submenu};
 
 pub const ROW: f32 = 56.0;
 /// Sans pochette, sur une seule ligne de texte.
 const COMPACT: f32 = 34.0;
+/// Dans un panneau étroit, la durée laisse sa place aux options sous le pointeur.
+const TIGHT: f32 = 400.0;
+/// Place d'un numéro à côté de la pochette.
+const BESIDE: f32 = 32.0;
 const HEADER: f32 = 34.0;
 
 pub fn artist_routes(artists: &[Named], episode: bool) -> Vec<(&str, Option<Route>)> {
@@ -243,6 +247,8 @@ pub struct Row<'a> {
     pub entry: Option<u64>,
     /// Rang dans la liste, à partir de zéro.
     pub place: usize,
+    /// Le numéro va à côté de la pochette, pas à sa place.
+    pub beside: bool,
 }
 
 /// Bords des colonnes, communs aux lignes et à leur en-tête.
@@ -262,13 +268,19 @@ impl Columns {
         let date = date && width > 700.0;
         let at = |share: f32| rect.left() + (width * share).round();
         let artists = (compact && width > 420.0).then(|| at(if width > 700.0 { 0.33 } else { 0.42 }));
-        let share = if compact { 0.56 } else if date { 0.48 } else { 0.58 };
+        let share = if compact {
+            0.56
+        } else if date {
+            0.48
+        } else {
+            0.58
+        };
         Self {
             left: rect.left() + if compact { 46.0 } else { 62.0 },
             artists,
             side: (side && width > if compact { 640.0 } else { 520.0 }).then(|| at(share)),
             date: date.then(|| at(0.74)),
-            right: rect.right() - 132.0,
+            right: rect.right() - if width < TIGHT { 54.0 } else { 132.0 },
         }
     }
 
@@ -322,16 +334,23 @@ fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool,
     }
 
     let middle = rect.center().y;
+    let beside = row.beside && number.is_some() && !compact;
+    let shift = if beside { BESIDE } else { 0.0 };
+    let tight = rect.width() < TIGHT;
     let square = if compact {
         Rect::from_center_size(pos2(rect.left() + 24.0, middle), vec2(28.0, 28.0))
     } else {
-        Rect::from_center_size(pos2(rect.left() + 28.0, middle), vec2(40.0, 40.0))
+        Rect::from_center_size(pos2(rect.left() + 28.0 + shift, middle), vec2(40.0, 40.0))
     };
+    if let Some(number) = number.filter(|_| beside) {
+        let ink = if current { music() } else { SOFT };
+        ui.painter().text(pos2(rect.left() + 20.0, middle), egui::Align2::CENTER_CENTER, number, body(14.0), ink);
+    }
     let number = number.or_else(|| compact.then_some(row.place + 1));
     let play = ui.interact(square, id.with("lire"), if playable { Sense::click() } else { Sense::hover() });
     play.widget_info(|| WidgetInfo::labeled(Role::Button, playable, format!("Lire {}", track.name)));
     let covered = playing || hovered || play.has_focus();
-    if let Some(number) = number {
+    if let Some(number) = number.filter(|_| !beside) {
         if !covered {
             ui.painter().text(square.center(), egui::Align2::CENTER_CENTER, number, body(14.0), if current { music() } else { SOFT });
         }
@@ -349,7 +368,8 @@ fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool,
     widgets::focus_ring(ui, &play, square, 6);
 
     let with_album = (row.number.is_none() || compact) && track.album.is_some();
-    let columns = Columns::new(rect, note.is_some() || with_album && row.number.is_none(), track.added.is_some(), compact);
+    let mut columns = Columns::new(rect, note.is_some() || with_album && row.number.is_none(), track.added.is_some(), compact);
+    columns.left += shift;
     let width = columns.after_name() - columns.left - 16.0;
     let ink = if current { music() } else { TEXT };
     let up = if compact { 0.0 } else { 9.5 };
@@ -377,11 +397,10 @@ fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool,
     if let (Some(date), Some(added)) = (columns.date, &track.added) {
         paint_line(ui, pos2(date, middle), &format::iso_date(added), body(13.5), SOFT, columns.right - date - 4.0);
     }
-    if !track.is_episode() && track.uri.contains(":track:") {
+    if !tight && !track.is_episode() && track.uri.contains(":track:") {
         let saved = liked || if current { cx.state.player.saved } else { cx.hearts.get(ui.ctx(), &track.uri) } == Some(true);
         if saved || hovered {
-            let (icon, label) =
-                if saved { (icons::HEART_FILLED, "Ne plus liker") } else { (icons::HEART, "Liker") };
+            let (icon, label) = if saved { (icons::HEART_FILLED, "Ne plus liker") } else { (icons::HEART, "Liker") };
             let label = format!("{label} {}", track.name);
             let heart = IconButton::new(icon, &label).size(16.0).lit(saved, music());
             if heart.show(ui, pos2(rect.right() - 108.0, middle), id.with("coeur")).clicked() {
@@ -390,14 +409,18 @@ fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool,
         }
     }
     let length = duration(Duration::from_millis(track.duration_ms));
-    ui.painter().text(pos2(rect.right() - 48.0, middle), egui::Align2::RIGHT_CENTER, length, body(13.5), SOFT);
-    ui.set_opacity(1.0);
+    if !tight || !hovered {
+        let x = rect.right() - if tight { 12.0 } else { 48.0 };
+        ui.painter().text(pos2(x, middle), egui::Align2::RIGHT_CENTER, length, body(13.5), SOFT);
+    }
+    ui.set_opacity(if tight && !hovered { 0.0 } else { 1.0 });
 
     let more = IconButton::new(icons::ELLIPSIS, &format!("Options pour {}", track.name)).show(
         ui,
         pos2(rect.right() - 22.0, middle),
         id.with("options"),
     );
+    ui.set_opacity(1.0);
     let clicked = play.on_hover_cursor(CursorIcon::PointingHand).clicked();
     if clicked && current {
         // Le bouton de la ligne en cours met en pause et reprend, il ne relance pas.
@@ -432,7 +455,8 @@ pub struct List<'a> {
 }
 
 pub fn list(ui: &mut Ui, cx: &mut Cx, salt: &str, tracks: &[Track], context: Option<&str>, numbered: bool) {
-    let list = List { salt, tracks, context, numbered, origin: Origin::Elsewhere, sortable: false, revision: tracks.len() as u64, notes: None };
+    let list =
+        List { salt, tracks, context, numbered, origin: Origin::Elsewhere, sortable: false, revision: tracks.len() as u64, notes: None };
     list.show(ui, cx);
 }
 
@@ -455,7 +479,23 @@ impl List<'_> {
             // Le numéro d'album repart de un à chaque disque.
             let number = numbered.then(|| 1 + tracks[..index].iter().filter(|other| other.disc == track.disc).count());
             let picked = selection.rows.contains(&index);
-            let drawn = draw(ui, cx, rect, id.with(index), &Row { track, number, note: notes.and_then(|notes| notes.get(index)).map(String::as_str), entry: None, place: index }, picked, true, origin == Origin::Liked);
+            let drawn = draw(
+                ui,
+                cx,
+                rect,
+                id.with(index),
+                &Row {
+                    track,
+                    number,
+                    note: notes.and_then(|notes| notes.get(index)).map(String::as_str),
+                    entry: None,
+                    place: index,
+                    beside: context.is_none(),
+                },
+                picked,
+                true,
+                origin == Origin::Liked,
+            );
             if drawn.play {
                 wanted = Some(index);
             }
@@ -730,8 +770,16 @@ impl Table {
         if !self.altered() {
             self.made_of = None;
             let sortable = matches!(origin, Origin::Playlist(_));
-            let list =
-                List { salt: "titres", tracks: &chunks.items, context, numbered: false, origin, sortable, revision: chunks.revision, notes: None };
+            let list = List {
+                salt: "titres",
+                tracks: &chunks.items,
+                context,
+                numbered: false,
+                origin,
+                sortable,
+                revision: chunks.revision,
+                notes: None,
+            };
             let change = list.show(ui, cx);
             chunks.more(ui, load);
             return change;

@@ -61,6 +61,12 @@ impl Stage {
         center(art.bottom() + 26.0, &name, title(32.0), TEXT);
         center(art.bottom() + 70.0, &artists, body(18.0), SOFT);
 
+        if let Some(next) = crate::side::next_up(cx) {
+            let text = format!("À suivre : {} · {}", next.name, next.artist_names());
+            let galley = widgets::line(ui, &text, body(14.0), SOFT, area.width() * 0.5);
+            ui.painter().galley(pos2(area.right() - 40.0 - galley.size().x, area.top() + 28.0), galley, SOFT);
+        }
+
         if self.with_lyrics {
             let column = Rect::from_min_max(
                 pos2(area.left() + area.width() * 0.52, area.top()),

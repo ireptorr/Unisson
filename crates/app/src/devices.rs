@@ -5,7 +5,7 @@ use unisson_core::Command;
 
 use crate::cx::Cx;
 use crate::icons;
-use crate::theme::{music, SOFT, TEXT, body, strong};
+use crate::theme::{SOFT, TEXT, body, music, strong};
 use crate::widgets::{self, IconButton, menu_item, menu_separator, paint_line};
 
 fn icon(kind: &str) -> char {

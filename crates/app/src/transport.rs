@@ -10,7 +10,7 @@ use crate::format::duration;
 use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
-use crate::theme::{music, ON_MUSIC, PANEL, PEOPLE, quick, SOFT, TEXT, body, mix, strong};
+use crate::theme::{ON_MUSIC, PANEL, PEOPLE, SOFT, TEXT, body, mix, music, quick, strong};
 use crate::widgets::{self, IconButton, Slider, menu, menu_item};
 
 const CREW: usize = 5;
@@ -55,15 +55,32 @@ impl Progress {
             |x: f32, y: f32, align: egui::Align2, time: Duration| ui.painter().text(pos2(x, y), align, duration(time), body(12.5), SOFT);
         if below {
             digits(rect.left(), rect.bottom() + 9.0, egui::Align2::LEFT_CENTER, time);
-            digits(rect.right(), rect.bottom() + 9.0, egui::Align2::RIGHT_CENTER, total);
+            Self::end(ui, cx, pos2(rect.right(), rect.bottom() + 9.0), true, total, time);
         } else {
             digits(rect.left() - 10.0, rect.center().y, egui::Align2::RIGHT_CENTER, time);
-            digits(rect.right() + 10.0, rect.center().y, egui::Align2::LEFT_CENTER, total);
+            Self::end(ui, cx, pos2(rect.right() + 10.0, rect.center().y), false, total, time);
         }
         if !player.paused && !total.is_zero() {
             // Le curseur avance d'un demi-pixel à la fois : fluide, sans redessiner pour rien.
             let step = total.as_secs_f32() / rect.width() / ui.ctx().pixels_per_point() / 2.0;
             ui.ctx().request_repaint_after(Duration::from_secs_f32(step.clamp(1.0 / 30.0, 0.25)));
+        }
+    }
+
+    /// Durée du titre, ou temps restant : un clic passe de l'un à l'autre.
+    fn end(ui: &Ui, cx: &Cx, at: Pos2, to_the_right: bool, total: Duration, time: Duration) {
+        let remaining = cx.state.session.preferences.remaining_time;
+        let text = if remaining { format!("-{}", duration(total.saturating_sub(time))) } else { duration(total) };
+        let galley = ui.painter().layout_no_wrap(text, body(12.5), SOFT);
+        let left = if to_the_right { at.x - galley.size().x } else { at.x };
+        let rect = Rect::from_min_size(pos2(left, at.y - galley.size().y / 2.0), galley.size());
+        let response = ui.interact(rect.expand(3.0), ui.scope_id().with("durée"), Sense::click());
+        let label = if remaining { "Montrer la durée" } else { "Montrer le temps restant" };
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        let color = if response.hovered() || response.has_focus() { TEXT } else { SOFT };
+        ui.painter().galley_with_override_text_color(rect.min, galley, color);
+        if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label).clicked() {
+            cx.prefer(|preferences| preferences.remaining_time = !remaining);
         }
     }
 }
@@ -195,7 +212,8 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
         RepeatMode::Context => (icons::REPEAT, "Répéter le titre"),
         RepeatMode::Track => (icons::REPEAT_1, "Ne plus répéter"),
     };
-    if IconButton::new(icon, label).lit(repeat != RepeatMode::Off, music()).enabled(free).show(ui, spot(far), id.with("repeter")).clicked() {
+    if IconButton::new(icon, label).lit(repeat != RepeatMode::Off, music()).enabled(free).show(ui, spot(far), id.with("repeter")).clicked()
+    {
         cx.send(Command::Repeat);
     }
 
@@ -288,6 +306,10 @@ impl Tint {
             .and_then(|url| cx.pictures.get(ui.ctx(), cx.core, &url, Size::Large))
             .map_or(behind, |shown| mix(behind, shown.tone, amount));
         self.toward(ui, wanted)
+    }
+
+    pub fn now(&self) -> Color32 {
+        self.0
     }
 
     pub fn toward(&mut self, ui: &Ui, wanted: Color32) -> Color32 {

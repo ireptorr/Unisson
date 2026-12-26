@@ -10,7 +10,7 @@ use crate::cx::{Ask, Cx};
 use crate::icons;
 use crate::pictures::Size;
 use crate::sidebar::kind_name;
-use crate::theme::{LINE, music, quick, RAISED, SOFT, TEXT, body, mix, title};
+use crate::theme::{LINE, RAISED, SOFT, TEXT, body, mix, music, quick, title};
 use crate::tracks::{List, Origin, list};
 use crate::widgets::{self, IconButton, chip, empty, heading, heading_more, loaded, menu_item, paint_line};
 

@@ -2,22 +2,28 @@
 
 Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour écouter à plusieurs : jams synchronisés, activité des amis et messages privés.
 
+![L'accueil, la bibliothèque et ce qu'écoutent les amis](docs/accueil.png)
+
 ![Un jam à trois, avec sa file commune](docs/jam.png)
 
 > « Unisson » est un nom provisoire. Les règles de Spotify interdisent les noms qui commencent par « Spot ».
 
 ## Ce que fait l'application
 
-- **Musique** : bibliothèque à gauche, recherche complète (titres, artistes, albums, playlists, podcasts, livres audio), pages d'artiste avec discographie, nouveautés de tes artistes, titres et artistes les plus écoutés, paroles synchronisées.
-- **Playlists** : création, nom, description, image, choix de plusieurs titres, tri, filtre, et glisser-déposer pour ranger ou copier.
+- **Accueil** : raccourcis, reprise de l'écoute, mixes et radios, tendances, nouveautés de tes artistes, genres, humeurs, épisodes à finir.
+- **Musique** : recherche complète (titres, artistes, albums, playlists, podcasts, livres audio), pages d'artiste avec discographie, écoutes, artistes proches et présentation, crédits des titres, paroles synchronisées.
+- **Bibliothèque** : épingles, dossiers, trois affichages, quatre tris, filtre.
+- **Playlists** : création, nom, description, image, choix de plusieurs titres, tri, filtre, copier-coller, glisser-déposer pour ranger ou copier, titres recommandés, avertissement avant d'ajouter un doublon.
 - **Podcasts et livres audio** : reprise là où l'écoute s'est arrêtée, épisodes gardés.
-- **Lecteur** : file d'attente, historique, lecture aléatoire, répétition, minuteur de veille, autres appareils du compte, plein écran, mini-lecteur au-dessus des autres fenêtres, boutons dans l'aperçu de la barre des tâches.
+- **Lecteur** : file qu'on réordonne, historique, radio d'un titre, lecture automatique quand la file se vide, lecture aléatoire, répétition, minuteur de veille, autres appareils du compte, plein écran, mini-lecteur au-dessus des autres fenêtres, boutons dans l'aperçu de la barre des tâches.
+- **Ton profil et tes statistiques** : titres et artistes les plus écoutés, temps d'écoute, heures et jours. Les statistiques sont calculées sur ton PC et y restent.
+- **Réglages** : accueil, lecture, affichage, notifications, vie privée, démarrage, avec une recherche. `Ctrl + K` mène à n'importe quelle page ou action.
 - **Jams de Spotify** : en lancer un depuis la page Jam ou le menu d'un titre, inviter avec un lien Spotify, rejoindre celui d'un ami qui n'a que l'appli Spotify.
 - **Amis de Spotify** : ce que chacun a écouté en dernier, à lire d'un clic.
 - **Messages de Spotify** : lire et écrire à des gens qui n'ont que l'appli Spotify, leur envoyer un titre. Spotify ne laisse écrire qu'à ceux avec qui tu as déjà partagé un Jam, un Blend ou une playlist.
 - **Entre utilisateurs d'Unisson**, en option dans les réglages avancés : jams synchronisés, amis par code et messages privés, à travers un petit serveur fourni ici. Sans cette option, l'application ne le contacte pas.
 
-Les Jams, amis et messages de Spotify s'activent par un accord explicite. Ils passent par des adresses internes de Spotify, ce que ses règles interdisent : le compte peut être suspendu, et la fonction peut cesser de marcher à tout moment. Ils demandent une seconde connexion, au nom de l'application de Spotify. Le son reste celui du lecteur officiel. Les routes viennent de [Starless](https://github.com/baironvillar/Starless) (MIT). Le fonctionnement des messages a été compris grâce à [Myspoti](https://github.com/kota-zo/myspoti), dont aucun code n'est repris ici.
+Les Jams, amis et messages de Spotify s'activent par un accord explicite. Ils passent par des adresses internes de Spotify, ce que ses règles interdisent : le compte peut être suspendu, et la fonction peut cesser de marcher à tout moment. Ils demandent une seconde connexion, au nom de l'application de Spotify. Cette même connexion sert aussi à lire, sans rien y changer, l'accueil, les mixes et les radios que Spotify compose pour toi. Le son reste celui du lecteur officiel. Les routes viennent de [Starless](https://github.com/baironvillar/Starless) (MIT). Le fonctionnement des messages a été compris grâce à [Myspoti](https://github.com/kota-zo/myspoti), dont aucun code n'est repris ici.
 
 ## Démarrer
 
@@ -73,7 +79,8 @@ Dans ce cas, place-le derrière un proxy HTTPS : l'application refuse `http://` 
 | Ctrl + ↑ / ↓, M | Volume, couper le son |
 | Ctrl + S, Ctrl + R | Lecture aléatoire, répétition |
 | Alt + Maj + B | Liker le titre en cours |
-| Ctrl + K | Rechercher |
+| Ctrl + K | Aller à une page ou une action |
+| Ctrl + L | Rechercher |
 | Ctrl + M, F11 | Mini-lecteur, plein écran |
 | Ctrl + / | Toute la liste |
 
@@ -130,14 +137,13 @@ Sous Linux, la vue du lecteur n'existe pas : le terminal affiche l'adresse à ou
 
 ## Limites connues
 
-- Spotify ne montre pas aux autres applications le contenu des playlists qu'il compose lui-même (Découvertes de la semaine, Daily Mix…). Elles se lisent quand même.
-- Il n'ouvre pas non plus ses recommandations ni ses classements.
-- Des titres s'ajoutent à la file, mais Spotify ne permet ni de la réordonner ni d'en retirer. Dans un jam, la file est la nôtre et s'ouvre à tout.
+- Spotify ne montre pas aux autres applications ses recommandations, ses mixes ni le contenu des playlists qu'il compose lui-même (Découvertes de la semaine, Daily Mix…). Unisson les affiche une fois les Jams de Spotify activés. Sans eux, les suggestions viennent de bases ouvertes et de tes écoutes.
+- Seuls les titres ajoutés depuis Unisson se réordonnent dans la file. Spotify ne permet pas de toucher à la suite d'un album ou d'une playlist.
 - L'usage doit rester personnel : les règles de Spotify interdisent tout service commercial bâti sur son lecteur, et elles ne tranchent pas clairement le cas de l'écoute synchronisée.
 - Pas de téléchargement, d'égaliseur, de fondu, de qualité au choix ni de vitesse de lecture : le lecteur officiel n'en laisse pas la possibilité.
 
 ## Remerciements
 
-L'idée vient de [SpotiRust](https://github.com/Codealuxz/SpotiRust) et de [rustify](https://github.com/Davidonchik/rustify), tous deux sous licence MIT. Le code d'Unisson est écrit de zéro. Paroles de [LRCLIB](https://lrclib.net), pictogrammes [Lucide](https://lucide.dev), polices Instrument Sans et Bricolage Grotesque.
+L'idée vient de [SpotiRust](https://github.com/Codealuxz/SpotiRust) et de [rustify](https://github.com/Davidonchik/rustify), tous deux sous licence MIT. Le code d'Unisson est écrit de zéro. Deux clients libres ont montré ce qu'un client complet doit savoir faire : [spotifast](https://github.com/crmne/spotifast) (MIT, © 2026 Carmine Paolino) et [psst](https://github.com/jpochyla/psst) (MIT, © 2020 Jan Pochyla). Suggestions de [ListenBrainz](https://listenbrainz.org) et [MusicBrainz](https://musicbrainz.org), présentations d'artistes de [Wikipédia](https://fr.wikipedia.org) (CC BY-SA). Paroles de [LRCLIB](https://lrclib.net), pictogrammes [Lucide](https://lucide.dev), polices Instrument Sans et Bricolage Grotesque.
 
 Projet indépendant, sans lien avec Spotify AB. Licence [MIT](LICENSE).

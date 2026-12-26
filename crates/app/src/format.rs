@@ -14,6 +14,19 @@ pub fn count(number: usize, word: &str) -> String {
     format!("{number} {word}{}", if number > 1 { "s" } else { "" })
 }
 
+/// Grand nombre, par tranches de trois chiffres.
+pub fn big(number: u64) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push('\u{a0}');
+        }
+        text.push(digit);
+    }
+    text
+}
+
 pub fn ago(at: u64, now: u64) -> String {
     let minutes = now.saturating_sub(at) / 60_000;
     match minutes {

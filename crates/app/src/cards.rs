@@ -12,7 +12,7 @@ use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
 use crate::sidebar::kind_name;
-use crate::theme::{SOFT, TEXT, body, mix, quick, strong, title};
+use crate::theme::{LINE, SOFT, TEXT, body, mix, music, quick, strong, title};
 use crate::tracks::share_menu;
 use crate::widgets::{self, menu, menu_item, menu_separator, submenu};
 
@@ -285,7 +285,10 @@ pub fn big_name(ui: &Ui, text: &str, width: f32) -> Arc<eframe::egui::Galley> {
     widgets::rows(ui, text, title(36.0), TEXT, width, 2)
 }
 
-/// Pochette, titre et boutons en haut d'une page, sur un halo de la couleur de la pochette.
+/// Adresse inventée pour l'en-tête des titres likés, qui n'ont pas de pochette.
+pub const LIKED: &str = "spotify:collection:tracks";
+
+/// Pochette et titre en haut d'une page, sur un halo de la couleur de la pochette, puis la rangée des actions.
 pub fn page_head(
     ui: &mut Ui,
     cx: &mut Cx,
@@ -294,29 +297,50 @@ pub fn page_head(
     meta: impl FnOnce(&mut Ui, &mut Cx),
     actions: impl FnOnce(&mut Ui, &mut Cx),
 ) {
-    const ART: f32 = 208.0;
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ART + 14.0));
-    let tone =
-        card.image.as_deref().and_then(|url| cx.pictures.get(ui.ctx(), cx.core, url, Size::Medium)).map(|shown| (shown.tone, shown.alpha));
+    const ART: f32 = 212.0;
+    ui.add_space(24.0);
+    let art_side = if ui.available_width() < 560.0 { 148.0 } else { ART };
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), art_side));
+    let liked = card.uri == LIKED;
+    let tone = if liked {
+        Some((music(), 1.0))
+    } else {
+        let shown = card.image.as_deref().and_then(|url| cx.pictures.get(ui.ctx(), cx.core, url, Size::Medium));
+        // Sans image, une lueur neutre garde du relief à la page.
+        shown.map(|shown| (shown.tone, shown.alpha)).or(card.image.is_none().then_some((LINE, 1.0)))
+    };
     if let Some((tone, alpha)) = tone {
         halo(ui, rect, mix(cx.look.panel, tone, 0.62 * alpha), cx.look.panel);
     }
-    let art = Rect::from_min_size(rect.min, vec2(ART, ART));
+    let art = Rect::from_min_size(rect.min, vec2(art_side, art_side));
     let shadow = egui::Shadow { offset: [0, 14], blur: 44, spread: 0, color: Color32::from_black_alpha(130) };
-    let radius = if card.kind == Kind::Artist { ART / 2.0 } else { 10.0 };
-    ui.painter().add(shadow.as_shape(art, eframe::egui::CornerRadius::same(widgets::round(radius))));
-    picture(ui, cx, art, card, Size::Medium, radius);
+    let radius = if card.kind == Kind::Artist { art_side / 2.0 } else { 8.0 };
+    ui.painter().add(shadow.as_shape(art, egui::CornerRadius::same(widgets::round(radius))));
+    if liked {
+        crate::pages::liked_art(ui, art, 8.0, art_side * 0.38);
+    } else {
+        picture(ui, cx, art, card, Size::Medium, radius);
+    }
     let right = Rect::from_min_max(pos2(art.right() + 26.0, rect.top()), rect.max);
     let name = big_name(ui, &card.name, right.width());
-    let height = 22.0 + name.size().y + 32.0 + 46.0;
-    let mut ui = ui.new_child(UiBuilder::new().max_rect(right.with_min_y((art.bottom() - height).max(rect.top()))));
-    ui.spacing_mut().item_spacing.y = 6.0;
-    ui.label(egui::RichText::new(kind).font(strong(13.0)).color(SOFT));
-    ui.add(egui::Label::new(name));
-    ui.horizontal(|ui| {
+    let height = 22.0 + name.size().y + 34.0;
+    let mut texts = ui.new_child(UiBuilder::new().max_rect(right.with_min_y((art.bottom() - height).max(rect.top()))));
+    texts.spacing_mut().item_spacing.y = 6.0;
+    texts.label(egui::RichText::new(kind).font(strong(13.5)));
+    texts.add(egui::Label::new(name));
+    texts.horizontal(|ui| {
         ui.set_min_height(20.0);
         meta(ui, cx);
     });
-    ui.add_space(4.0);
-    ui.horizontal(|ui| actions(ui, cx));
+    ui.add_space(18.0);
+    action_row(ui, cx, actions);
+}
+
+/// Rangée des actions d'une page : le grand bouton de lecture d'abord.
+pub fn action_row(ui: &mut Ui, cx: &mut Cx, actions: impl FnOnce(&mut Ui, &mut Cx)) {
+    let size = vec2(ui.available_width(), 60.0);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        actions(ui, cx);
+    });
 }

@@ -508,7 +508,8 @@ fn shortcuts(ui: &mut Ui) {
             let (_, rect) = ui.allocate_space(vec2(half, 22.0));
             paint_line(ui, rect.left_center(), action, body(13.5), SOFT, half * 0.56);
             let words = widgets::line(ui, keys, strong(12.5), TEXT, half * 0.46);
-            let cap = Rect::from_min_max(pos2(rect.right() - words.size().x - 14.0, rect.top() + 1.0), pos2(rect.right(), rect.bottom() - 1.0));
+            let cap =
+                Rect::from_min_max(pos2(rect.right() - words.size().x - 14.0, rect.top() + 1.0), pos2(rect.right(), rect.bottom() - 1.0));
             ui.painter().rect_filled(cap, 5, RAISED);
             ui.painter().galley(cap.center() - words.size() / 2.0, words, TEXT);
         }

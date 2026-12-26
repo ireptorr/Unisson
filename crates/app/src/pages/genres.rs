@@ -82,7 +82,7 @@ pub fn tiles(ui: &mut Ui, cx: &mut Cx) {
             ui.painter().rect_filled(tile, 10, mix(entry.color, Color32::WHITE, 0.10 * hover));
             record(ui, tile, entry.color, hover);
             widgets::focus_ring(ui, &response, tile, 10);
-            let words = widgets::rows(ui, entry.name, title(18.0), TEXT, width - 34.0, 2);
+            let words = widgets::rows(ui, entry.name, title(18.0), TEXT, width - 80.0, 2);
             ui.painter().galley(tile.min + vec2(16.0, 13.0), words, TEXT);
             if response.clicked() {
                 cx.go(Route::Genre(index));
@@ -91,18 +91,18 @@ pub fn tiles(ui: &mut Ui, cx: &mut Cx) {
     });
 }
 
-/// Un disque qui dépasse du coin, et sort un peu plus au survol.
+/// Un disque à moitié sorti de sa pochette, un peu plus au survol.
 fn record(ui: &mut Ui, tile: Rect, color: Color32, hover: f32) {
     let mut inner = ui.new_child(UiBuilder::new().max_rect(tile));
     inner.set_clip_rect(tile.intersect(ui.clip_rect()));
     let painter = inner.painter();
-    let center = tile.right_bottom() + vec2(-22.0 - 6.0 * hover, -14.0 - 6.0 * hover);
-    painter.circle_filled(center + vec2(2.0, 4.0), 47.0, Color32::from_black_alpha(50));
-    painter.circle_filled(center, 46.0, mix(color, GROUND, 0.72));
-    for radius in [39.0, 33.0, 27.0] {
+    let center = tile.right_center() + vec2(-14.0 - 12.0 * hover, 0.0);
+    painter.circle_filled(center + vec2(2.0, 4.0), 42.0, Color32::from_black_alpha(50));
+    painter.circle_filled(center, 41.0, mix(color, GROUND, 0.72));
+    for radius in [35.0, 29.0, 23.0] {
         painter.circle_stroke(center, radius, eframe::egui::Stroke::new(1.0, mix(color, GROUND, 0.5)));
     }
-    painter.circle_filled(center, 16.0, mix(color, Color32::WHITE, 0.35));
+    painter.circle_filled(center, 15.0, mix(color, Color32::WHITE, 0.35));
     painter.circle_filled(center, 3.5, mix(color, GROUND, 0.72));
 }
 

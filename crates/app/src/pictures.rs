@@ -18,6 +18,8 @@ pub enum Size {
     Small = 96,
     Medium = 340,
     Large = 640,
+    /// Bannières, sur toute la largeur d'une page.
+    Huge = 1400,
 }
 
 pub struct Decoded {
@@ -37,6 +39,7 @@ pub struct Shown {
     pub uv: Rect,
     pub alpha: f32,
     pub tone: Color32,
+    size: egui::Vec2,
 }
 
 #[derive(Default)]
@@ -83,13 +86,30 @@ impl Pictures {
         if alpha < 1.0 {
             ctx.request_repaint();
         }
-        Some(Shown { texture: texture.id(), uv: centered_square(texture.resolution_vec2()), alpha, tone: *tone })
+        let size = texture.resolution_vec2();
+        Some(Shown { texture: texture.id(), uv: centered_square(size), alpha, tone: *tone, size })
+    }
+
+    /// L'image recadrée à ces proportions (largeur sur hauteur), un peu au-dessus du milieu.
+    pub fn wide(&mut self, ctx: &egui::Context, core: &Core, url: &str, shape: f32) -> Option<Shown> {
+        let shown = self.get(ctx, core, url, Size::Huge)?;
+        Some(Shown { uv: cropped(shown.size, shape), ..shown })
     }
 }
 
 fn centered_square(size: egui::Vec2) -> Rect {
     let (x, y) = if size.x > size.y { ((1.0 - size.y / size.x) / 2.0, 0.0) } else { (0.0, (1.0 - size.x / size.y) / 2.0) };
     Rect::from_min_max(pos2(x, y), Pos2::new(1.0 - x, 1.0 - y))
+}
+
+fn cropped(size: egui::Vec2, shape: f32) -> Rect {
+    if size.x / size.y > shape {
+        let kept = size.y * shape / size.x;
+        return Rect::from_min_max(pos2((1.0 - kept) / 2.0, 0.0), pos2(f32::midpoint(1.0, kept), 1.0));
+    }
+    let kept = size.x / shape / size.y;
+    let top = (1.0 - kept) * 0.28;
+    Rect::from_min_max(pos2(0.0, top), pos2(1.0, top + kept))
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -138,6 +158,8 @@ mod tests {
         assert_eq!(decoded.image.resolution(), [96, 48]);
         assert_eq!(decoded.tone, Color32::from_rgb(200, 40, 40));
         assert_eq!(centered_square(egui::vec2(96.0, 48.0)), Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0)));
+        assert_eq!(cropped(egui::vec2(100.0, 100.0), 2.0).height(), 0.5);
+        assert_eq!(cropped(egui::vec2(400.0, 100.0), 2.0), Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0)));
         assert!(decode(b"pas une image", Size::Small).is_none());
     }
 }

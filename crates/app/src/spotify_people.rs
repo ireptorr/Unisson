@@ -12,7 +12,7 @@ use crate::format::ago;
 use crate::icons;
 use crate::pages::Route;
 use crate::people::{PAD, section};
-use crate::theme::{PANEL, PEOPLE, quick, RAISED, SOFT, TEXT, body, mix, strong};
+use crate::theme::{PANEL, PEOPLE, RAISED, SOFT, TEXT, body, mix, quick, strong};
 use crate::widgets::{self, Tone, button, menu, menu_item, paint_line};
 
 const ROW: f32 = 60.0;

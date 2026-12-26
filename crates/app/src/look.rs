@@ -40,12 +40,9 @@ impl Look {
     /// Arrondit les coins de ce qui vient d'être dessiné dans `rect`, en y reposant le fond.
     pub fn round(&self, ui: &Ui, rect: Rect) {
         let mut mesh = Mesh::default();
-        for (corner, x, y) in [
-            (rect.left_top(), 1.0, 1.0),
-            (rect.right_top(), -1.0, 1.0),
-            (rect.left_bottom(), 1.0, -1.0),
-            (rect.right_bottom(), -1.0, -1.0),
-        ] {
+        for (corner, x, y) in
+            [(rect.left_top(), 1.0, 1.0), (rect.right_top(), -1.0, 1.0), (rect.left_bottom(), 1.0, -1.0), (rect.right_bottom(), -1.0, -1.0)]
+        {
             self.corner(&mut mesh, corner, x, y);
         }
         ui.painter().add(Shape::mesh(mesh));

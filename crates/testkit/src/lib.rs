@@ -28,7 +28,7 @@ static WORLDS: AtomicU32 = AtomicU32::new(0);
 pub struct World {
     pub spotify: Spotify,
     runtime: Runtime,
-    folder: PathBuf,
+    pub folder: PathBuf,
     server: String,
     /// À part, pour que l'arrêter coupe aussi les connexions ouvertes.
     server_runtime: Option<Runtime>,

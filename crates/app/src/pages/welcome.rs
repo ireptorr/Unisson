@@ -3,7 +3,7 @@ use unisson_core::Command;
 
 use super::settings::ClientId;
 use crate::cx::Cx;
-use crate::theme::{music, PEOPLE, RAISED, SOFT, body, strong, title};
+use crate::theme::{PEOPLE, RAISED, SOFT, body, music, strong, title};
 use crate::widgets::{Tone, button, hint, prose};
 
 const WIDTH: f32 = 560.0;

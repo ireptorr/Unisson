@@ -8,7 +8,7 @@ use crate::cx::Cx;
 use crate::dialogs::{Dialog, Purpose, code_form};
 use crate::format::count;
 use crate::icons;
-use crate::theme::{GROUND, music, PANEL, PEOPLE, SOFT, TEXT, body, strong, title};
+use crate::theme::{GROUND, PEOPLE, SOFT, TEXT, body, music, strong, title};
 use crate::tracks::{ROW, Row, row};
 use crate::widgets::{self, IconButton, Tone, button, checkbox, empty, heading, page_title, paint_line};
 
@@ -36,7 +36,7 @@ impl Jam {
             return crate::people::unreachable(ui, cx);
         }
         let block = |ui: &mut Ui, heading: &str, text: &str, content: &mut dyn FnMut(&mut Ui)| {
-            eframe::egui::Frame::NONE.fill(PANEL).corner_radius(16).inner_margin(24).show(ui, |ui| {
+            eframe::egui::Frame::NONE.fill(crate::theme::WELL).corner_radius(16).inner_margin(24).show(ui, |ui| {
                 ui.set_width(ui.available_width().min(560.0));
                 ui.label(RichText::new(heading).font(title(20.0)));
                 ui.add(eframe::egui::Label::new(widgets::prose(text).color(SOFT)).wrap());
@@ -97,7 +97,9 @@ fn room(ui: &mut Ui, cx: &mut Cx, jam: &JamState) {
         let id = ui.scope_id().with("en-lecture");
         let track = from_shared(&playback.track);
         widgets::visible_rows(ui, 1, ROW, |ui, _, rect| {
-            if row(ui, cx, rect, id, &Row { track: &track, number: None, note: None, entry: None, place: 0 }) && playback.paused {
+            if row(ui, cx, rect, id, &Row { track: &track, number: None, note: None, entry: None, place: 0, beside: false })
+                && playback.paused
+            {
                 cx.send(Command::Toggle);
             }
         });
@@ -117,7 +119,14 @@ fn room(ui: &mut Ui, cx: &mut Cx, jam: &JamState) {
         let note = format!("Ajouté par {}", if entry.added_by == me { "toi" } else { cx.state.social.name_of(&entry.added_by) });
         let removable = (control || entry.added_by == me).then_some(entry.id);
         let track = from_shared(&entry.track);
-        if row(ui, cx, rect, id.with(entry.id), &Row { track: &track, number: None, note: Some(&note), entry: removable, place: index }) && control {
+        if row(
+            ui,
+            cx,
+            rect,
+            id.with(entry.id),
+            &Row { track: &track, number: None, note: Some(&note), entry: removable, place: index, beside: false },
+        ) && control
+        {
             cx.send(Command::Jam(JamAction::Play { track: entry.track.clone() }));
         }
     });
@@ -139,7 +148,7 @@ fn members(ui: &mut Ui, cx: &mut Cx, jam: &JamState, host: bool) {
                 0.0
             };
             let (id, rect) = ui.allocate_space(vec2(56.0 + galley.size().x + 14.0 + extra, 44.0));
-            ui.painter().rect_filled(rect, 22, PANEL);
+            ui.painter().rect_filled(rect, 22, crate::theme::WELL);
             let middle = rect.center().y;
             widgets::avatar(ui, cx, pos2(rect.left() + 24.0, middle), 34.0, member, false, GROUND);
             let x = rect.left() + 50.0;

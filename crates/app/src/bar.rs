@@ -1,6 +1,6 @@
 //! Barre du bas : le titre en cours, les commandes et les panneaux.
 
-use eframe::egui::{Popup, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{Popup, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use unisson_core::{Command, PlayerStatus};
 
 use crate::cx::{Ask, Cx, Mode};
@@ -9,7 +9,7 @@ use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
 use crate::side::Side;
-use crate::theme::{LINE, music, PANEL, SOFT, TEXT, body, strong};
+use crate::theme::{SOFT, TEXT, body, music, strong};
 use crate::tracks::{artist_routes, track_menu};
 use crate::transport::{self, Progress, Volume};
 use crate::widgets::{self, IconButton, Tone, button, menu, paint_line};
@@ -27,8 +27,6 @@ pub struct Bar {
 impl Bar {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, lyrics: bool) {
         let area = ui.max_rect();
-        ui.painter().rect_filled(area, 0, PANEL);
-        ui.painter().hline(area.x_range(), area.top(), Stroke::new(1.0, LINE));
         let side = (area.width() * 0.3).clamp(250.0, 380.0);
         playing(ui, cx, Rect::from_min_max(area.min, pos2(area.left() + side, area.bottom())));
 

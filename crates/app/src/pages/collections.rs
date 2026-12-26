@@ -1,22 +1,23 @@
 //! Pages d'une playlist, des titres likés, d'un album et d'un artiste.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{Popup, RichText, Ui, pos2, vec2};
-use unisson_core::model::{Album as AlbumData, Card, Group, Kind, Page, Playlist as PlaylistData, Track};
-use unisson_core::{Command, Remote};
+use eframe::egui::{Direction, Frame, Label, Margin, Popup, Rect, RichText, Shape, Ui, pos2, vec2};
+use unisson_core::model::{Album as AlbumData, Card, Group, Kind, Named, Page, Playlist as PlaylistData, Track};
+use unisson_core::{ArtistMore, Command, Remote, SpotifyJamStep};
 
 use super::Chunks;
-use crate::cards::{card_menu, cards, page_head};
+use crate::cards::{LIKED, action_row, big_name, card_menu, cards, page_head};
 use crate::cx::Cx;
 use crate::dialogs::Dialog;
-use crate::format::{count, iso_date, long_duration};
+use crate::format::{big, count, iso_date, long_duration};
 use crate::icons;
 use crate::side::{about, facts};
-use crate::theme::{music, ON_MUSIC, SOFT, body, strong};
-use crate::tracks::{Change, List, Origin, ROW, Table, artist_routes, list, reorder};
-use crate::widgets::{self, Tone, button, chip, empty, heading, loaded, menu, menu_item, menu_separator, round_button, soft};
+use crate::theme::{SOFT, WELL, body, music, strong, title};
+use crate::tracks::{Change, List, Origin, ROW, Row, Table, artist_routes, list, reorder, row};
+use crate::widgets::{self, Tone, button, chip, empty, heading, heading_more, loaded, menu, menu_item, menu_separator, round_button, soft};
 
 /// Bouton d'enregistrement : il se tait tant qu'on ne sait pas si l'élément est déjà gardé.
 pub struct Saved {
@@ -32,14 +33,21 @@ impl Saved {
     fn ui(&mut self, ui: &mut Ui, cx: &Cx, card: &Card, on: &str, off: &str) {
         let known = self.remote.get().and_then(Result::ok).and_then(|saved| saved.first().copied());
         let Some(saved) = self.changed.or(known) else { return };
-        if button(ui, if saved { on } else { off }, Tone::Quiet).clicked() {
+        let clicked = if card.kind == Kind::Artist {
+            button(ui, if saved { on } else { off }, Tone::Quiet).clicked()
+        } else {
+            let (icon, label) = if saved { (icons::CIRCLE_CHECK, on) } else { (icons::CIRCLE_PLUS, off) };
+            let (id, rect) = ui.allocate_space(vec2(42.0, 42.0));
+            widgets::IconButton::new(icon, label).size(28.0).lit(saved, music()).show(ui, rect.center(), id).clicked()
+        };
+        if clicked {
             self.changed = Some(!saved);
             cx.send(Command::Save { uri: card.uri.clone(), name: card.name.clone(), saved: !saved });
         }
     }
 
     pub fn keep(&mut self, ui: &mut Ui, cx: &Cx, card: &Card) {
-        self.ui(ui, cx, card, "Retirer", "Enregistrer");
+        self.ui(ui, cx, card, "Retirer de la bibliothèque", "Enregistrer");
     }
 
     pub fn follow(&mut self, ui: &mut Ui, cx: &Cx, card: &Card) {
@@ -56,12 +64,20 @@ fn play_buttons(ui: &mut Ui, cx: &Cx, tracks: &[Track], uri: Option<&str>) {
         (true, true) => "Reprendre",
         (false, _) => "Lire",
     };
-    if button(ui, label, Tone::Main).clicked() {
+    let (id, rect) = ui.allocate_space(vec2(58.0, 58.0));
+    if widgets::play_circle(ui, rect.center(), 27.0, id, label, here && !player.paused).clicked() {
         cx.send(if here { Command::Toggle } else { Command::PlayAll { tracks: Arc::from(tracks), context: uri.map(str::to_owned) } });
     }
-    if round_button(ui, icons::SHUFFLE, "Lire dans le désordre", false, SOFT).clicked() {
+    ui.add_space(4.0);
+    let (id, rect) = ui.allocate_space(vec2(42.0, 42.0));
+    if widgets::IconButton::new(icons::SHUFFLE, "Lire dans le désordre").size(25.0).show(ui, rect.center(), id).clicked() {
         cx.send(Command::PlayShuffled { tracks: Arc::from(tracks), context: uri.map(str::to_owned) });
     }
+}
+
+/// Le bout de la rangée des actions.
+fn right(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center), content);
 }
 
 /// Points de suspension d'un en-tête : les actions propres à la page, puis celles de toute carte.
@@ -120,6 +136,11 @@ pub struct Playlist {
     table: Table,
     saved: Saved,
     seen: (u64, u64),
+    /// Titres lus par la connexion des Jams, quand l'API officielle les refuse.
+    inside: Option<Remote<Vec<Track>>>,
+    ideas: Option<Remote<Vec<Track>>>,
+    /// Idées déjà ajoutées.
+    taken: Vec<String>,
 }
 
 fn read_playlist(cx: &Cx, id: &str) -> Remote<PlaylistData> {
@@ -137,6 +158,9 @@ impl Playlist {
             table: Table::default(),
             saved: Saved::new(cx, format!("spotify:playlist:{id}")),
             seen: (cx.state.library, cx.state.contents),
+            inside: None,
+            ideas: None,
+            taken: Vec::new(),
         }
     }
 
@@ -160,7 +184,7 @@ impl Playlist {
     }
 
     fn page(&mut self, ui: &mut Ui, cx: &mut Cx, playlist: &PlaylistData) {
-        let Self { id, tracks, table, saved, .. } = self;
+        let Self { id, tracks, table, saved, inside, ideas, taken, .. } = self;
         let card = &playlist.card;
         let mut meta = vec![card.detail.clone()];
         if tracks.ready() {
@@ -194,21 +218,17 @@ impl Playlist {
                     copy_to_playlist(ui, cx, &tracks.items);
                     menu_separator(ui);
                 });
-                table.tools(ui, cx);
+                right(ui, |ui| table.tools(ui, cx));
             },
         );
         if !playlist.description.trim().is_empty() {
-            ui.add_space(10.0);
+            ui.add_space(4.0);
             about(ui, playlist.description.trim());
         }
-        ui.add_space(12.0);
+        ui.add_space(10.0);
         // Spotify montre tout, sauf les playlists qu'il compose lui-même.
         if !playlist.editable && !tracks.ready() && tracks.failure.is_some() {
-            return empty(
-                ui,
-                "Spotify garde cette liste pour lui",
-                "Il ne montre pas aux autres applications les titres des playlists qu'il compose. Tu peux quand même la lire.",
-            );
+            return made_by_spotify(ui, cx, card, inside);
         }
         let core = cx.core;
         let load = |at| {
@@ -231,7 +251,91 @@ impl Playlist {
         {
             cx.send(Command::MoveInPlaylist { playlist: id.clone(), from, before });
         }
+        if playlist.editable && tracks.complete() {
+            suggestions(ui, cx, card, &tracks.items, ideas, taken);
+        }
     }
+}
+
+/// Les playlists que Spotify compose : l'API officielle en cache les titres, la connexion des Jams les donne.
+fn made_by_spotify(ui: &mut Ui, cx: &mut Cx, card: &Card, inside: &mut Option<Remote<Vec<Track>>>) {
+    if matches!(cx.state.spotify_jam.step, SpotifyJamStep::Ready | SpotifyJamStep::Busy) {
+        let uri = card.uri.clone();
+        let tracks = inside.get_or_insert_with(|| cx.core.discover(|discover| async move { discover.contents(&uri).await }));
+        match tracks.get() {
+            None => return widgets::skeleton(ui, 8),
+            Some(Ok(tracks)) if !tracks.is_empty() => return list(ui, cx, "titres", &tracks, Some(&card.uri), false),
+            Some(_) => {}
+        }
+    }
+    empty(
+        ui,
+        "Spotify garde cette liste pour lui",
+        "Il ne montre pas aux autres applications les titres des playlists qu'il compose. Tu peux quand même la lire.",
+    );
+    if cx.state.spotify_jam.step == SpotifyJamStep::Off || cx.state.spotify_jam.step == SpotifyJamStep::LoggedOut {
+        ui.add_space(10.0);
+        super::home::connect(ui, cx);
+    }
+}
+
+const IDEAS: usize = 8;
+
+/// Des titres qui iraient bien dans la playlist, à ajouter d'un clic.
+fn suggestions(ui: &mut Ui, cx: &mut Cx, card: &Card, tracks: &[Track], ideas: &mut Option<Remote<Vec<Track>>>, taken: &mut Vec<String>) {
+    if !cx.state.session.preferences.discover {
+        return;
+    }
+    if ideas.is_none() {
+        // Une longue playlist ne demande rien tant qu'on n'arrive pas au bout.
+        if ui.cursor().top() > ui.clip_rect().bottom() + 300.0 {
+            return;
+        }
+        let (uri, artist) = (card.uri.clone(), favorite(tracks));
+        *ideas = Some(cx.core.discover(|discover| async move { discover.radio(&uri, artist.as_ref()).await }));
+    }
+    let Some(Ok(found)) = ideas.as_ref().and_then(Remote::get) else { return };
+    let new: Vec<&Track> = found
+        .iter()
+        .filter(|track| !taken.contains(&track.uri) && !tracks.iter().any(|known| known.uri == track.uri))
+        .take(IDEAS)
+        .collect();
+    if new.is_empty() {
+        return;
+    }
+    ui.add_space(14.0);
+    if heading_more(ui, "Titres recommandés", "D'autres idées") {
+        taken.extend(new.iter().map(|track| track.uri.clone()));
+        return;
+    }
+    let id = ui.scope_id().with("idées");
+    widgets::visible_rows(ui, new.len(), ROW, |ui, index, rect| {
+        let track = new[index];
+        let line = rect.with_max_x(rect.right() - 104.0);
+        if row(ui, cx, line, id.with(&track.uri), &Row { track, number: None, note: None, entry: None, place: index, beside: false }) {
+            cx.send(Command::Play { tracks: Arc::from([track.clone()]), start: 0, context: None });
+        }
+        let place = Rect::from_center_size(pos2(rect.right() - 48.0, rect.center().y), vec2(96.0, 36.0));
+        let mut side = ui.new_child(eframe::egui::UiBuilder::new().max_rect(place).id_salt(("ajouter", index)));
+        if button(&mut side, "Ajouter", Tone::Quiet).clicked() {
+            taken.push(track.uri.clone());
+            cx.send(Command::AddToPlaylist {
+                playlist: card.id.clone(),
+                playlist_name: card.name.clone(),
+                tracks: Arc::from([track.clone()]),
+                twice: false,
+            });
+        }
+    });
+}
+
+/// L'artiste le plus présent.
+fn favorite(tracks: &[Track]) -> Option<Named> {
+    let mut counts: HashMap<&str, (usize, &Named)> = HashMap::new();
+    for artist in tracks.iter().filter_map(|track| track.artists.first()) {
+        counts.entry(&artist.name).or_insert((0, artist)).0 += 1;
+    }
+    counts.into_values().max_by_key(|(count, artist)| (*count, std::cmp::Reverse(&artist.name))).map(|(_, artist)| artist.clone())
 }
 
 // --- Titres likés ----------------------------------------------------------------
@@ -253,22 +357,29 @@ impl Liked {
         }
         let core = cx.core;
         let load = |at| -> Remote<Page<Track>> { core.fetch(move |api| async move { api.liked(at).await }) };
-        ui.horizontal(|ui| {
-            let (_, art) = ui.allocate_space(vec2(120.0, 120.0));
-            ui.painter().rect_filled(art, 16, music());
-            widgets::paint_icon(ui, art.center(), icons::HEART_FILLED, 48.0, ON_MUSIC);
-            ui.add_space(14.0);
-            ui.vertical(|ui| {
-                ui.add_space(6.0);
-                widgets::page_title(ui, "Titres likés");
-                soft(ui, &if self.tracks.ready() { count(self.tracks.total, "titre") } else { String::new() });
-                ui.horizontal(|ui| {
-                    play_buttons(ui, cx, &self.tracks.items, None);
-                    self.table.tools(ui, cx);
-                });
-            });
-        });
-        ui.add_space(14.0);
+        let head = Card {
+            kind: Kind::Playlist,
+            id: String::new(),
+            uri: LIKED.to_owned(),
+            name: "Titres likés".to_owned(),
+            detail: String::new(),
+            image: None,
+            date: String::new(),
+        };
+        let who = cx.shelf.me().map(|me| me.name.clone()).unwrap_or_default();
+        let many = if self.tracks.ready() { count(self.tracks.total, "titre") } else { String::new() };
+        page_head(
+            ui,
+            cx,
+            &head,
+            "Playlist",
+            |ui, _| soft(ui, &facts(&[who, many])),
+            |ui, cx| {
+                play_buttons(ui, cx, &self.tracks.items, None);
+                right(ui, |ui| self.table.tools(ui, cx));
+            },
+        );
+        ui.add_space(10.0);
         if !self.tracks.show(ui, load) {
             return;
         }
@@ -289,13 +400,16 @@ pub struct Album {
     saved: Saved,
     /// Autres albums de l'artiste principal.
     others: Option<Remote<Page<Card>>>,
+    /// Nombre d'écoutes de chaque titre, avec la connexion des Jams.
+    plays: Remote<HashMap<String, u64>>,
 }
 
 impl Album {
     pub fn new(cx: &Cx, id: &str) -> Self {
-        let wanted = id.to_owned();
+        let (wanted, counted) = (id.to_owned(), id.to_owned());
         Self {
             id: id.to_owned(),
+            plays: cx.core.discover(|discover| async move { discover.album_plays(&counted).await }),
             data: cx.core.fetch(|api| async move { api.album(&wanted).await }),
             saved: Saved::new(cx, format!("spotify:album:{id}")),
             others: None,
@@ -303,7 +417,7 @@ impl Album {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let Self { data, saved, others, .. } = self;
+        let Self { data, saved, others, plays, .. } = self;
         let retry = loaded(ui, data, |ui, album| {
             let card = &album.card;
             let year = card.date.get(..4).unwrap_or_default().to_owned();
@@ -325,7 +439,8 @@ impl Album {
                 });
             });
             ui.add_space(12.0);
-            discs(ui, cx, album);
+            let plays = plays.get().and_then(Result::ok).filter(|plays| !plays.is_empty());
+            discs(ui, cx, album, plays.as_deref());
 
             ui.add_space(18.0);
             if !card.date.is_empty() {
@@ -355,19 +470,37 @@ impl Album {
     }
 }
 
+fn plays_of(count: Option<u64>) -> String {
+    count.filter(|count| *count > 0).map(big).unwrap_or_default()
+}
+
 /// Un album de plusieurs disques les sépare. La liste reste une seule : la lecture les enchaîne.
-fn discs(ui: &mut Ui, cx: &mut Cx, album: &AlbumData) {
+fn discs(ui: &mut Ui, cx: &mut Cx, album: &AlbumData, plays: Option<&HashMap<String, u64>>) {
     let context = Some(album.card.uri.as_str());
+    let show = |ui: &mut Ui, cx: &mut Cx, salt: &str, tracks: &[Track]| {
+        let notes: Option<Vec<String>> = plays.map(|plays| tracks.iter().map(|track| plays_of(plays.get(&track.uri).copied())).collect());
+        let list = List {
+            salt,
+            tracks,
+            context,
+            numbered: true,
+            origin: Origin::Elsewhere,
+            sortable: false,
+            revision: tracks.len() as u64,
+            notes: notes.as_deref(),
+        };
+        list.show(ui, cx);
+    };
     let last = album.tracks.last().map_or(1, |track| track.disc);
     if last <= 1 {
-        return list(ui, cx, "titres", &album.tracks, context, true);
+        return show(ui, cx, "titres", &album.tracks);
     }
     for disc in 1..=last {
         let tracks: Vec<Track> = album.tracks.iter().filter(|track| track.disc == disc).cloned().collect();
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW * 0.7));
         widgets::paint_icon(ui, pos2(rect.left() + 28.0, rect.center().y), icons::DISC_3, 16.0, SOFT);
         widgets::paint_line(ui, pos2(rect.left() + 62.0, rect.center().y), &format!("Disque {disc}"), strong(13.5), SOFT, 200.0);
-        list(ui, cx, &format!("disque-{disc}"), &tracks, context, true);
+        show(ui, cx, &format!("disque-{disc}"), &tracks);
     }
 }
 
@@ -385,66 +518,37 @@ pub struct Artist {
     id: String,
     data: Remote<Card>,
     saved: Saved,
+    more: Remote<ArtistMore>,
     popular: Option<Remote<Vec<Track>>>,
     all_popular: bool,
+    whole_story: bool,
     group: usize,
     discography: [Chunks<Card>; 4],
 }
 
 impl Artist {
     pub fn new(cx: &Cx, id: &str) -> Self {
-        let wanted = id.to_owned();
+        let (wanted, more) = (id.to_owned(), id.to_owned());
         Self {
             id: id.to_owned(),
             data: cx.core.fetch(|api| async move { api.artist(&wanted).await }),
             saved: Saved::new(cx, format!("spotify:artist:{id}")),
+            more: cx.core.discover(|discover| async move { discover.artist(&more).await }),
             popular: None,
             all_popular: false,
+            whole_story: false,
             group: 0,
             discography: std::array::from_fn(|_| Chunks::default()),
         }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let Self { id, data, saved, popular, all_popular, group, discography } = self;
+        let Self { id, data, saved, more, popular, all_popular, whole_story, group, discography } = self;
+        let more = more.get().and_then(Result::ok);
         let retry = loaded(ui, data, |ui, card| {
             debug_assert_eq!(card.kind, Kind::Artist);
-            let popular = popular.get_or_insert_with(|| {
-                let (id, name) = (id.clone(), card.name.clone());
-                cx.core.fetch(|api| async move { api.popular(&id, &name).await })
-            });
-            page_head(
-                ui,
-                cx,
-                card,
-                "Artiste",
-                |_, _| {},
-                |ui, cx| {
-                    play_buttons(ui, cx, &[], Some(&card.uri));
-                    saved.follow(ui, cx, card);
-                    more_menu(ui, cx, card, |_, _| {});
-                },
-            );
-            if let Some(Ok(tracks)) = popular.get()
-                && !tracks.is_empty()
-            {
-                heading(ui, "Titres populaires");
-                let shown = if *all_popular { tracks.len() } else { tracks.len().min(POPULAR) };
-                let tracks_shown = List {
-                    salt: "populaires",
-                    tracks: &tracks[..shown],
-                    context: None,
-                    numbered: false,
-                    origin: Origin::Elsewhere,
-                    sortable: false,
-                    revision: shown as u64,
-                    notes: None,
-                };
-                tracks_shown.show(ui, cx);
-                if tracks.len() > POPULAR && button(ui, if *all_popular { "Voir moins" } else { "Voir plus" }, Tone::Quiet).clicked() {
-                    *all_popular = !*all_popular;
-                }
-            }
+            artist_head(ui, cx, card, more.as_deref(), saved);
+            popular_tracks(ui, cx, card, more.as_deref(), popular, all_popular);
             heading(ui, "Discographie");
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -454,7 +558,7 @@ impl Artist {
                     }
                 }
             });
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             let core = cx.core;
             let (kind, label) = GROUPS[*group];
             let load = |at| {
@@ -462,17 +566,144 @@ impl Artist {
                 core.fetch(move |api| async move { api.discography(&id, kind, at).await })
             };
             let list = &mut discography[*group];
-            if !list.show(ui, load) {
-                return;
+            if list.show(ui, load) {
+                if list.items.is_empty() {
+                    empty(ui, "Rien dans cette partie", "Regarde dans les autres onglets.");
+                } else {
+                    cards(ui, cx, label, &list.items, false);
+                    list.more(ui, load);
+                }
             }
-            if list.items.is_empty() {
-                return empty(ui, "Rien dans cette partie", "Regarde dans les autres onglets.");
+            if let Some(more) = &more {
+                if !more.related.is_empty() {
+                    heading(ui, "Les fans écoutent aussi");
+                    cards(ui, cx, "proches", &more.related, true);
+                }
+                story(ui, cx, card, more, whole_story);
             }
-            cards(ui, cx, label, &list.items, false);
-            list.more(ui, load);
         });
         if retry {
             *self = Self::new(cx, &self.id);
         }
     }
+}
+
+/// En-tête d'artiste : sa bannière sur toute la largeur s'il en a une.
+fn artist_head(ui: &mut Ui, cx: &mut Cx, card: &Card, more: Option<&ArtistMore>, saved: &mut Saved) {
+    let numbers = more.map_or_else(String::new, |more| {
+        facts(&[
+            more.listeners.map(|many| format!("{} auditeurs par mois", big(many))).unwrap_or_default(),
+            more.followers.map(|many| format!("{} abonnés", big(many))).unwrap_or_default(),
+        ])
+    });
+    let mut actions = |ui: &mut Ui, cx: &mut Cx| {
+        play_buttons(ui, cx, &[], Some(&card.uri));
+        saved.follow(ui, cx, card);
+        more_menu(ui, cx, card, |_, _| {});
+    };
+    let Some(banner) = more.and_then(|more| more.banner.as_deref()) else {
+        return page_head(ui, cx, card, "Artiste", |ui, _| soft(ui, &numbers), actions);
+    };
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 292.0));
+    let clip = ui.clip_rect();
+    let photo = Rect::from_min_max(pos2(clip.left(), rect.top() - 12.0), pos2(clip.right(), rect.bottom()));
+    widgets::banner(ui, cx, photo, Some(banner), 0.0);
+    let panel = cx.look.panel;
+    let shade = photo.with_min_y(photo.top() + photo.height() * 0.35);
+    ui.painter().add(Shape::gradient_rect(shade, Direction::TopDown, [panel.gamma_multiply(0.0), panel]));
+    let name = big_name(ui, &card.name, rect.width());
+    let base = rect.bottom() - 34.0;
+    ui.painter().galley(pos2(rect.left(), base - name.size().y), name, crate::theme::TEXT);
+    widgets::paint_line(ui, pos2(rect.left() + 2.0, rect.bottom() - 16.0), &numbers, strong(14.5), crate::theme::TEXT, rect.width());
+    ui.add_space(10.0);
+    action_row(ui, cx, &mut actions);
+}
+
+fn popular_tracks(
+    ui: &mut Ui,
+    cx: &mut Cx,
+    card: &Card,
+    more: Option<&ArtistMore>,
+    popular: &mut Option<Remote<Vec<Track>>>,
+    all: &mut bool,
+) {
+    // Le vrai classement de Spotify, avec les écoutes, sinon ce que trouve la recherche.
+    let ranked = more.filter(|more| !more.popular.is_empty());
+    let (tracks, notes): (Vec<Track>, Vec<String>) = if let Some(more) = ranked {
+        more.popular.iter().map(|(track, count)| (track.clone(), plays_of(Some(*count)))).unzip()
+    } else {
+        let found = popular.get_or_insert_with(|| {
+            let (id, name) = (card.id.clone(), card.name.clone());
+            cx.core.fetch(|api| async move { api.popular(&id, &name).await })
+        });
+        let Some(Ok(found)) = found.get() else { return };
+        (found.as_ref().clone(), Vec::new())
+    };
+    if tracks.is_empty() {
+        return;
+    }
+    heading(ui, "Titres populaires");
+    let shown = if *all { tracks.len() } else { tracks.len().min(POPULAR) };
+    let list = List {
+        salt: "populaires",
+        tracks: &tracks[..shown],
+        context: None,
+        numbered: true,
+        origin: Origin::Elsewhere,
+        sortable: false,
+        revision: shown as u64 + if notes.is_empty() { 0 } else { 1000 },
+        notes: (!notes.is_empty()).then_some(notes.as_slice()),
+    };
+    list.show(ui, cx);
+    if tracks.len() > POPULAR && button(ui, if *all { "Voir moins" } else { "Voir plus" }, Tone::Quiet).clicked() {
+        *all = !*all;
+    }
+}
+
+/// « À propos » : la photo, les chiffres, les villes et le texte de présentation.
+fn story(ui: &mut Ui, cx: &mut Cx, card: &Card, more: &ArtistMore, whole: &mut bool) {
+    if more.about.is_empty() && more.cities.is_empty() {
+        return;
+    }
+    heading(ui, "À propos");
+    ui.add_space(4.0);
+    let width = ui.available_width().min(860.0);
+    Frame::NONE.fill(WELL).corner_radius(14).show(ui, |ui| {
+        ui.set_width(width);
+        let (_, photo) = ui.allocate_space(vec2(width, 250.0));
+        widgets::banner(ui, cx, photo, more.banner.as_deref().or(card.image.as_deref()), 14.0);
+        let shade = photo.with_min_y(photo.top() + 130.0);
+        ui.painter().add(Shape::gradient_rect(shade, Direction::TopDown, [WELL.gamma_multiply(0.0), WELL]));
+        Frame::NONE.inner_margin(Margin { left: 22, right: 22, top: 6, bottom: 20 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 34.0;
+                let facts = [(more.listeners, "auditeurs par mois"), (more.followers, "abonnés")];
+                for (number, text) in facts.into_iter().filter_map(|(number, text)| Some((number?, text))) {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(big(number)).font(title(22.0)));
+                        soft(ui, text);
+                    });
+                }
+            });
+            if !more.cities.is_empty() {
+                ui.add_space(10.0);
+                let cities: Vec<String> = more.cities.iter().map(|(city, many)| format!("{city} ({})", big(*many))).collect();
+                ui.add(Label::new(widgets::prose(&format!("Surtout écouté à {}.", cities.join(", "))).color(SOFT)).wrap());
+            }
+            if !more.about.is_empty() {
+                ui.add_space(10.0);
+                let rows = if *whole { usize::MAX } else { 4 };
+                let words = widgets::rows(ui, &more.about, body(14.5), crate::theme::TEXT, ui.available_width(), rows);
+                let cut = words.elided;
+                ui.add(Label::new(words));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if (cut || *whole) && button(ui, if *whole { "Réduire" } else { "Lire la suite" }, Tone::Quiet).clicked() {
+                        *whole = !*whole;
+                    }
+                    widgets::hint(ui, &format!("Texte : {}", more.source));
+                });
+            }
+        });
+    });
 }

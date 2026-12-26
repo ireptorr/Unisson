@@ -11,6 +11,8 @@ use unisson_core::Accent;
 pub const GROUND: Color32 = Color32::from_rgb(15, 12, 18);
 pub const PANEL: Color32 = Color32::from_rgb(25, 20, 29);
 pub const RAISED: Color32 = Color32::from_rgb(43, 36, 49);
+/// Encart creusé dans une colonne.
+pub const WELL: Color32 = Color32::from_rgb(18, 14, 21);
 /// Menus et boîtes, au-dessus de tout le reste.
 pub const MENU: Color32 = Color32::from_rgb(38, 31, 44);
 pub const LINE: Color32 = Color32::from_rgb(60, 51, 67);
