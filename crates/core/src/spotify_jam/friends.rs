@@ -212,7 +212,7 @@ pub fn listens(feed: &Value) -> Vec<Listen> {
     found
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Person {
     pub name: Option<String>,
     pub image_url: Option<String>,
@@ -235,6 +235,12 @@ pub struct Song {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SongArtist {
     pub name: String,
+}
+
+impl Song {
+    pub fn artists(&self) -> String {
+        self.artist.iter().map(|artist| artist.name.as_str()).collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// Où lire le nom d'un titre ou d'un épisode, d'après son adresse `spotify:`.

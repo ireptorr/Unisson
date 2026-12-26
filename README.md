@@ -14,9 +14,10 @@ Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour �
 - **Lecteur** : file d'attente, historique, lecture aléatoire, répétition, minuteur de veille, autres appareils du compte, plein écran, mini-lecteur au-dessus des autres fenêtres, boutons dans l'aperçu de la barre des tâches.
 - **Jams de Spotify** : en lancer un depuis la page Jam ou le menu d'un titre, inviter avec un lien Spotify, rejoindre celui d'un ami qui n'a que l'appli Spotify.
 - **Amis de Spotify** : ce que chacun a écouté en dernier, à lire d'un clic.
+- **Messages de Spotify** : lire et écrire à des gens qui n'ont que l'appli Spotify, leur envoyer un titre. Spotify ne laisse écrire qu'à ceux avec qui tu as déjà partagé un Jam, un Blend ou une playlist.
 - **Entre utilisateurs d'Unisson**, en option dans les réglages avancés : jams synchronisés, amis par code et messages privés, à travers un petit serveur fourni ici. Sans cette option, l'application ne le contacte pas.
 
-Les Jams et amis de Spotify s'activent par un accord explicite. Ils passent par des adresses internes de Spotify, ce que ses règles interdisent : le compte peut être suspendu, et la fonction peut cesser de marcher à tout moment. Ils demandent une seconde connexion, au nom de l'application de Spotify. Le son reste celui du lecteur officiel. Les routes viennent de [Starless](https://github.com/baironvillar/Starless) (MIT).
+Les Jams, amis et messages de Spotify s'activent par un accord explicite. Ils passent par des adresses internes de Spotify, ce que ses règles interdisent : le compte peut être suspendu, et la fonction peut cesser de marcher à tout moment. Ils demandent une seconde connexion, au nom de l'application de Spotify. Le son reste celui du lecteur officiel. Les routes viennent de [Starless](https://github.com/baironvillar/Starless) (MIT). Le fonctionnement des messages a été compris grâce à [Myspoti](https://github.com/kota-zo/myspoti), dont aucun code n'est repris ici.
 
 ## Démarrer
 

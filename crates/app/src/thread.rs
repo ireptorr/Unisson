@@ -26,8 +26,7 @@ const BUBBLE: Margin = Margin { left: 13, right: 13, top: 9, bottom: 9 };
 
 pub struct ThreadView {
     friend: String,
-    draft: String,
-    focused: bool,
+    composer: Composer,
     /// Premier message affiché et hauteur du contenu, pour ne pas bouger quand l'historique arrive.
     seen: Option<(i64, f32)>,
     /// Position de défilement à imposer au prochain dessin.
@@ -36,7 +35,7 @@ pub struct ThreadView {
 
 impl ThreadView {
     pub fn new(friend: String) -> Self {
-        Self { friend, draft: String::new(), focused: false, seen: None, jump: None }
+        Self { friend, composer: Composer::default(), seen: None, jump: None }
     }
 
     pub fn friend(&self) -> &str {
@@ -67,11 +66,19 @@ impl ThreadView {
         menu(Popup::menu(&more), |ui| friend_menu(ui, cx, friend, true));
         offline_note(ui, cx);
 
-        let composer = self.composer_height(ui, area.width());
+        let composer = self.composer.height(ui, area.width());
         let list = Rect::from_min_max(pos2(area.left(), ui.cursor().top()), pos2(area.right(), area.bottom() - composer));
         let thread = state.social.threads.get(&self.friend);
         self.messages(&mut child(ui, list, "messages"), cx, thread.map(AsRef::as_ref), &friend.profile.name);
-        self.composer(ui, cx, area.with_min_y(area.bottom() - composer));
+        if self.composer.ui(ui, area.with_min_y(area.bottom() - composer), &self.friend) {
+            // Hors ligne, le texte reste dans le champ : rien n'est perdu.
+            if cx.state.social.status == unisson_core::LinkStatus::Online {
+                let text = std::mem::take(&mut self.composer.draft).trim().to_owned();
+                cx.social(ClientMessage::SendMessage { to: self.friend.clone(), body: MessageBody::Text { text } });
+            } else {
+                cx.send(Command::Notify("Tu es hors ligne. Ton message reste ici, prêt à partir.".to_owned()));
+            }
+        }
     }
 
     fn messages(&mut self, ui: &mut Ui, cx: &mut Cx, thread: Option<&Thread>, name: &str) {
@@ -94,16 +101,9 @@ impl ThreadView {
                 return;
             }
             ui.add_space(10.0);
-            let today = format::today();
             let mut day = None;
             for (index, message) in thread.messages.iter().enumerate() {
-                let date = format::date_of(message.at);
-                if date != day {
-                    day = date;
-                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 34.0));
-                    let label = date.map_or_else(String::new, |date| format::day(date, today));
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, strong(12.5), SOFT);
-                }
+                day_line(ui, &mut day, message.at);
                 let last = thread.messages.get(index + 1).is_none_or(|next| next.from != message.from || next.at - message.at > 5 * 60_000);
                 bubble(ui, cx, message, message.from == cx.state.social.my_id(), last);
             }
@@ -125,15 +125,25 @@ impl ThreadView {
             cx.send(Command::LoadOlder(self.friend.clone()));
         }
     }
+}
 
-    fn composer_height(&self, ui: &Ui, width: f32) -> f32 {
+/// Le champ où l'on écrit, en bas d'une conversation.
+#[derive(Default)]
+pub struct Composer {
+    pub draft: String,
+    focused: bool,
+}
+
+impl Composer {
+    pub fn height(&self, ui: &Ui, width: f32) -> f32 {
         let galley = ui.painter().layout(format!("{} ", self.draft), body(14.5), TEXT, width - PAD * 2.0 - 58.0);
         let row = 18.0;
         galley.size().y.clamp(row, row * COMPOSER_ROWS) + 20.0 + PAD + 8.0
     }
 
-    fn composer(&mut self, ui: &mut Ui, cx: &mut Cx, rect: Rect) {
-        let id = ui.scope_id().with(("message", &self.friend));
+    /// Vrai quand l'utilisateur envoie. Le texte reste dans `draft` : à l'appelant de le prendre.
+    pub fn ui(&mut self, ui: &mut Ui, rect: Rect, salt: &str) -> bool {
+        let id = ui.scope_id().with(("message", salt));
         let field = Rect::from_min_max(rect.min + vec2(PAD, 8.0), rect.max - vec2(PAD, PAD));
         widgets::field_frame(ui, field, ui.memory(|memory| memory.has_focus(id)), 18);
 
@@ -167,15 +177,7 @@ impl ThreadView {
             pos2(field.right() - 22.0, field.bottom() - 19.0),
             id.with("envoyer"),
         );
-        if ready && (entered || send.clicked()) {
-            // Hors ligne, le texte reste dans le champ : rien n'est perdu.
-            if cx.state.social.status == unisson_core::LinkStatus::Online {
-                let text = std::mem::take(&mut self.draft).trim().to_owned();
-                cx.social(ClientMessage::SendMessage { to: self.friend.clone(), body: MessageBody::Text { text } });
-            } else {
-                cx.send(Command::Notify("Tu es hors ligne. Ton message reste ici, prêt à partir.".to_owned()));
-            }
-        }
+        ready && (entered || send.clicked())
     }
 }
 
@@ -185,43 +187,79 @@ fn take_enter(events: &mut Vec<Event>) -> bool {
     events.len() != before
 }
 
-fn bubble(ui: &mut Ui, cx: &mut Cx, message: &Message, mine: bool, last: bool) {
-    let full = ui.available_width() - PAD * 2.0;
-    let text = |text: &str| RichText::new(text).font(body(14.5)).line_height(Some(20.0));
-    let width = match &message.body {
-        MessageBody::Text { text: words } => {
-            let galley = ui.painter().layout(words.clone(), body(14.5), TEXT, full * 0.86 - BUBBLE.sum().x);
-            galley.size().x.ceil() + BUBBLE.sum().x
-        }
-        MessageBody::Track { .. } => full * 0.92,
-        MessageBody::JamInvite { .. } => full.min(236.0),
-    };
-    let fill = if mine { mix(PANEL, PEOPLE, 0.24) } else { RAISED };
-    let tail = if last { 5 } else { 16 };
-    let corners =
-        if mine { CornerRadius { se: tail, ..CornerRadius::same(16) } } else { CornerRadius { sw: tail, ..CornerRadius::same(16) } };
+/// Ce que dit une bulle, en dehors de son contenu.
+pub struct Balloon<'a> {
+    pub salt: &'a str,
+    pub mine: bool,
+    /// Dernière d'une suite : elle a une pointe et l'heure.
+    pub last: bool,
+    pub at: u64,
+    pub width: f32,
+}
 
-    let origin = ui.cursor().min + vec2(if mine { PAD + full - width } else { PAD }, 0.0);
-    let mut inner =
-        ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(origin, vec2(width, f32::INFINITY))).id_salt(message.id));
-    let shown = Frame::NONE.fill(fill).corner_radius(corners).inner_margin(BUBBLE).show(&mut inner, |ui| {
-        ui.set_width(width - BUBBLE.sum().x);
-        match &message.body {
-            MessageBody::Text { text: words } => {
-                ui.add(Label::new(text(words)).wrap().selectable(true));
-            }
-            MessageBody::Track { track } => shared_track(ui, cx, track),
-            MessageBody::JamInvite { code } => invite(ui, cx, code, mine),
+pub fn words(ui: &mut Ui, text: &str) {
+    ui.add(Label::new(RichText::new(text).font(body(14.5)).line_height(Some(20.0))).wrap().selectable(true));
+}
+
+/// Largeur d'une bulle qui ne contient que du texte.
+pub fn words_width(ui: &Ui, text: &str) -> f32 {
+    let galley = ui.painter().layout(text.to_owned(), body(14.5), TEXT, bubble_room(ui) * 0.86 - BUBBLE.sum().x);
+    galley.size().x.ceil() + BUBBLE.sum().x
+}
+
+pub fn bubble_room(ui: &Ui) -> f32 {
+    ui.available_width() - PAD * 2.0
+}
+
+impl Balloon<'_> {
+    pub fn show(self, ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+        let Self { salt, mine, last, at, width } = self;
+        let full = bubble_room(ui);
+        let fill = if mine { mix(PANEL, PEOPLE, 0.24) } else { RAISED };
+        let tail = if last { 5 } else { 16 };
+        let corners =
+            if mine { CornerRadius { se: tail, ..CornerRadius::same(16) } } else { CornerRadius { sw: tail, ..CornerRadius::same(16) } };
+
+        let origin = ui.cursor().min + vec2(if mine { PAD + full - width } else { PAD }, 0.0);
+        let mut inner =
+            ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(origin, vec2(width, f32::INFINITY))).id_salt(salt));
+        let shown = Frame::NONE.fill(fill).corner_radius(corners).inner_margin(BUBBLE).show(&mut inner, |ui| {
+            ui.set_width(width - BUBBLE.sum().x);
+            content(ui);
+        });
+        let rect = shown.response.rect;
+        let clock = format::clock(at);
+        if last {
+            let (x, align) = if mine { (rect.right() - 2.0, Align2::RIGHT_CENTER) } else { (rect.left() + 2.0, Align2::LEFT_CENTER) };
+            ui.painter().text(pos2(x, rect.bottom() + 12.0), align, &clock, body(11.5), SOFT);
         }
-    });
-    let rect = shown.response.rect;
-    let clock = format::clock(message.at);
-    if last {
-        let (x, align) = if mine { (rect.right() - 2.0, Align2::RIGHT_CENTER) } else { (rect.left() + 2.0, Align2::LEFT_CENTER) };
-        ui.painter().text(pos2(x, rect.bottom() + 12.0), align, &clock, body(11.5), SOFT);
+        shown.response.on_hover_text(clock);
+        ui.allocate_space(vec2(full, rect.height() + if last { 30.0 } else { 3.0 }));
     }
-    shown.response.on_hover_text(clock);
-    ui.allocate_space(vec2(full, rect.height() + if last { 30.0 } else { 3.0 }));
+}
+
+fn bubble(ui: &mut Ui, cx: &mut Cx, message: &Message, mine: bool, last: bool) {
+    let width = match &message.body {
+        MessageBody::Text { text } => words_width(ui, text),
+        MessageBody::Track { .. } => bubble_room(ui) * 0.92,
+        MessageBody::JamInvite { .. } => bubble_room(ui).min(236.0),
+    };
+    Balloon { salt: &message.id.to_string(), mine, last, at: message.at, width }.show(ui, |ui| match &message.body {
+        MessageBody::Text { text } => words(ui, text),
+        MessageBody::Track { track } => shared_track(ui, cx, track),
+        MessageBody::JamInvite { code } => invite(ui, cx, code, mine),
+    });
+}
+
+/// La date, au milieu, quand elle change d'un message à l'autre.
+pub fn day_line(ui: &mut Ui, day: &mut Option<chrono::NaiveDate>, at: u64) {
+    let date = format::date_of(at);
+    if date != *day {
+        *day = date;
+        let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 34.0));
+        let label = date.map_or_else(String::new, |date| format::day(date, format::today()));
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, strong(12.5), SOFT);
+    }
 }
 
 fn shared_track(ui: &mut Ui, cx: &mut Cx, shared: &Shared) {

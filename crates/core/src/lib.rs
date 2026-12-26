@@ -22,7 +22,8 @@ mod secrets;
 mod settings;
 mod social;
 mod spotify;
-mod spotify_jam;
+#[doc(hidden)]
+pub mod spotify_jam;
 mod state;
 mod texts;
 mod update;
@@ -51,7 +52,9 @@ use crate::spotify::Auth;
 pub use crate::spotify::model;
 pub use crate::spotify::{Api, RepeatMode};
 pub use crate::spotify_jam::{
-    Ask as SpotifyJamAsk, Friends as SpotifyFriends, Member, Room, SpotifyFriend, SpotifyJam, SpotifyProfile, Step as SpotifyJamStep,
+    Ask as SpotifyJamAsk, Chat as SpotifyChat, ChatAsk, ChatBody, ChatMessage, ChatTarget, Chats as SpotifyChats,
+    Friends as SpotifyFriends, Member, OpenChat, Request as ChatRequest, Room, SpotifyFriend, SpotifyJam, SpotifyProfile,
+    Step as SpotifyJamStep, chat_preview,
 };
 pub use crate::state::{Conversation, Devices, Notice, Session, Sleep, Social, State, Thread, from_shared, shareable};
 pub use crate::texts::Failure;

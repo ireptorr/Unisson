@@ -99,7 +99,7 @@ impl App {
 
     /// Titre de la fenêtre, retour au premier plan et clignotement dans la barre des tâches.
     fn tell_system(&mut self, ctx: &Context, state: &State) {
-        let unread = state.social.unread();
+        let unread = state.social.unread() + state.spotify_jam.unread();
         let playing = state.player.track.as_ref().filter(|_| !state.player.paused);
         let name = playing.map_or_else(|| "Unisson".to_owned(), |track| format!("{} · {}", track.name, track.artist_names()));
         let title = if unread > 0 { format!("({unread}) {name}") } else { name };
@@ -220,8 +220,17 @@ impl App {
                 (Ask::Dialog(dialog), _) => self.dialog = Some(*dialog),
                 (Ask::Thread(friend), _) => {
                     self.people.open(friend);
+                    self.people.open_chat(&cx, None);
                     self.side = Some(Side::People);
                     mode = mode.or((self.mode != Mode::Window).then_some(Mode::Window));
+                }
+                (Ask::Chat(target), _) => {
+                    if target.is_some() {
+                        self.people.open(None);
+                        self.side = Some(Side::People);
+                        mode = mode.or((self.mode != Mode::Window).then_some(Mode::Window));
+                    }
+                    self.people.open_chat(&cx, target);
                 }
                 (Ask::Side(side), _) => self.side = (self.side != Some(side)).then_some(side),
                 (Ask::Mode(wanted), _) => mode = Some(wanted),
@@ -243,6 +252,10 @@ impl App {
                 (_, None) => {}
             }
             ctx.request_repaint();
+        }
+        if self.side != Some(Side::People) {
+            // Une conversation cachée ne se relit pas toutes les secondes.
+            self.people.open_chat(&cx, None);
         }
         if retry {
             shelf.retry();
@@ -369,7 +382,7 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
         cx.asks.push(Ask::Side(Side::People));
     }
     // La liste ouverte montre déjà qui a écrit.
-    let waiting = cx.state.social.unread() + u32::try_from(cx.state.social.incoming.len()).unwrap_or(0);
+    let waiting = cx.state.spotify_jam.unread() + cx.state.social.unread() + u32::try_from(cx.state.social.incoming.len()).unwrap_or(0);
     if waiting > 0 && !people {
         let dot = friends + vec2(11.0, -10.0);
         ui.painter().circle_filled(dot, 8.5, PEOPLE);

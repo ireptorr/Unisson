@@ -156,6 +156,12 @@ pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -
     {
         cx.open(Dialog::PickFriend(Purpose::Share(first.clone())));
     }
+    if cx.state.spotify_jam.step == SpotifyJamStep::Ready
+        && !first.uri.contains(":local:")
+        && menu_item(ui, icons::SEND, "Envoyer sur Spotify", false)
+    {
+        cx.open(Dialog::SendOnSpotify(first.clone()));
+    }
     menu_separator(ui);
     if first.is_episode() {
         if let Some(route) = album_route(first)

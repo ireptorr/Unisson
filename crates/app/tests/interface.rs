@@ -15,6 +15,7 @@ use testkit::{JAM_LINK, Person, Publisher, World, package, uri};
 use unisson_app::App;
 use unisson_core::model::Track;
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
+use unisson_core::spotify_jam::wire;
 use unisson_core::{Command, Core, LinkStatus, Preferences, SpotifyJamAsk, State};
 
 struct Window {
@@ -549,4 +550,62 @@ fn rejoint_un_jam_de_l_appli_spotify() {
     window.see("Copier le lien d'invitation");
     window.until("titre lancé", |window| window.state().player.is_current(&uri(2)));
     assert!(window.state().spotify_jam.room.as_ref().is_some_and(|room| room.host));
+}
+
+#[test]
+fn ecrit_dans_la_messagerie_de_spotify() {
+    let world = World::new();
+    let phone = world.spotify.chats();
+    let text = |text: &str| wire::Content { text: Some(wire::Id { value: text.into() }), ..Default::default() };
+    let share = |uri: String| wire::Content { share: Some(wire::Id { value: uri }), ..Default::default() };
+    phone.write("malik", "lea", text("Tu connais ce morceau ? Je l'écoute en boucle depuis hier soir."), false);
+    phone.write("malik", "lea", share(uri(5)), false);
+    phone.write("lea", "malik", text("Pas encore, je lance ça"), false);
+    // La police des tests n'a pas d'emojis : sur un vrai PC, ils viennent de Windows.
+    phone.react("lea", "malik", ":)");
+    phone.write("malik", "lea", text("Tu me diras"), false);
+    phone.write("oda", "lea", text("Salut, c'est Oda"), true);
+
+    let lea = world.person("lea");
+    lea.core.send(Command::Prefer(Preferences::default()));
+    lea.core.send(Command::AllowSpotifyJams(true));
+    lea.core.send(Command::SpotifyJam(SpotifyJamAsk::Login));
+    world.approve_jams(&lea);
+    let mut window = Window::open(lea.core);
+    window.see("Messages de Malik, non lus");
+    window.capture("36-messages");
+
+    window.click("Messages de Malik, non lus");
+    window.see("Lire Avant la pluie");
+    let sent =
+        window.state().spotify_jam.chat.as_ref().unwrap().messages.as_ref().unwrap().iter().map(|message| message.mine).collect::<Vec<_>>();
+    assert_eq!(sent, [false, false, true, false], "du plus ancien au plus récent");
+    window.write("Ton message", "Trop bien");
+    window.capture("37-conversation-spotify");
+    window.click("Envoyer");
+    window.until("message parti", |_| phone.between("lea", "malik").last().is_some_and(|(_, text)| text == "Trop bien"));
+    window.click("Retour aux amis");
+
+    window.click("Messages de Oda, non lus");
+    window.see("Accepter");
+    window.capture("38-demande");
+    window.click("Accepter");
+    window.see("Ton message");
+    window.click("Retour aux amis");
+
+    // À quelqu'un à qui l'on n'a jamais écrit, puis un refus qui rend le texte.
+    window.menu("Lire ce qu'écoute Zoé");
+    window.click("Écrire");
+    window.see("Dis bonjour à Zoé");
+    window.write("Ton message", "hé");
+    window.click("Envoyer");
+    window.until("texte rendu", |window| window.state().spotify_jam.chat.as_ref().is_some_and(|chat| chat.unsent.is_some()));
+    window.capture("39-refus");
+
+    window.click("Titres likés");
+    window.click("Options pour Verre et sel");
+    window.click("Envoyer sur Spotify");
+    window.capture("40-envoyer");
+    window.click("Malik");
+    window.until("titre parti", |_| phone.between("lea", "malik").last().is_some_and(|(_, sent)| *sent == uri(2)));
 }

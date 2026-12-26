@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, CursorIcon, Id, Popup, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
-use unisson_core::{Command, LinkStatus, Social, from_shared};
+use unisson_core::{ChatAsk, ChatTarget, Command, LinkStatus, Social, SpotifyJamStep, from_shared};
 use unisson_protocol::{ClientMessage, Friend, MessageBody, Profile};
 
 use crate::cx::{Ask, Cx};
@@ -13,6 +13,7 @@ use crate::format::ago;
 use crate::icons;
 use crate::pages::Route;
 use crate::spotify_people;
+use crate::spotify_thread::ChatView;
 use crate::theme::{ON_MUSIC, PANEL, PEOPLE, QUICK, RAISED, SOFT, TEXT, body, strong, title};
 use crate::thread::ThreadView;
 use crate::widgets::{self, IconButton, Tone, button, menu, menu_item, menu_separator, paint_line};
@@ -24,6 +25,7 @@ pub const HEAD: f32 = 58.0;
 #[derive(Default)]
 pub struct People {
     thread: Option<ThreadView>,
+    chat: Option<ChatView>,
 }
 
 pub fn preview(body: &MessageBody) -> String {
@@ -76,8 +78,17 @@ impl People {
         }
     }
 
+    /// Montre une conversation de Spotify, ou revient à la liste.
+    pub fn open_chat(&mut self, cx: &Cx, target: Option<ChatTarget>) {
+        if self.chat.as_ref().map(ChatView::target) == target.as_ref() {
+            return;
+        }
+        crate::spotify_thread::ask(cx, target.clone().map_or(ChatAsk::Close, ChatAsk::Show));
+        self.chat = target.map(ChatView::new);
+    }
+
     pub fn is_open(&self) -> bool {
-        self.thread.is_some()
+        self.thread.is_some() || self.chat.is_some()
     }
 
     /// Ami dont la conversation est affichée.
@@ -91,7 +102,12 @@ impl People {
         let state = Arc::clone(&cx.state);
         let social = &state.social;
         let reachable = matches!(social.status, LinkStatus::Online | LinkStatus::Connecting);
-        if !cx.codes() {
+        if state.spotify_jam.step == SpotifyJamStep::Off || state.spotify_jam.step == SpotifyJamStep::LoggedOut {
+            self.chat = None;
+        }
+        if let Some(chat) = &mut self.chat {
+            chat.ui(ui, cx);
+        } else if !cx.codes() {
             head(ui, cx, false);
             ui.ctx().request_repaint_after(Duration::from_secs(20));
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {

@@ -7,8 +7,10 @@ use std::time::Duration;
 use testkit::{JAM_LINK, JAM_SHORT_LINK, Person, SPEAKER, World, uri};
 use unisson_core::model::{PlaylistEdit, Track};
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
+use unisson_core::spotify_jam::wire;
 use unisson_core::{
-    Command, LinkStatus, Preferences, Remote, SleepIn, SpotifyFriends, SpotifyJamAsk as Ask, SpotifyJamStep as Step, State,
+    ChatAsk, ChatBody, ChatRequest, ChatTarget, Command, LinkStatus, Preferences, Remote, SleepIn, SpotifyChat, SpotifyChats,
+    SpotifyFriends, SpotifyJamAsk as Ask, SpotifyJamStep as Step, State,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -317,4 +319,82 @@ fn sans_les_codes_le_serveur_d_amis_reste_muet() {
     lea.wait("serveur quitté", |state| state.social.status == LinkStatus::Off && state.social.me.is_none());
     lea.core.send(Command::Prefer(Preferences { codes: true, ..Preferences::default() }));
     lea.wait("serveur retrouvé", |state| state.social.me.is_some());
+}
+
+fn chats(state: &State) -> &[SpotifyChat] {
+    if let SpotifyChats::Known(chats) = &state.spotify_jam.chats { chats } else { &[] }
+}
+
+/// Les textes de la conversation affichée.
+fn shown(state: &State) -> Vec<&str> {
+    let messages = state.spotify_jam.chat.as_ref().and_then(|chat| chat.messages.as_ref());
+    messages
+        .into_iter()
+        .flatten()
+        .map(|message| match &message.body {
+            ChatBody::Text(text) => text.as_str(),
+            ChatBody::Share { name, .. } => name.as_str(),
+            _ => "?",
+        })
+        .collect()
+}
+
+#[test]
+fn ecrit_a_quelqu_un_qui_n_a_que_spotify() {
+    let world = World::new();
+    let phone = world.spotify.chats();
+    let text = |text: &str| wire::Content { text: Some(wire::Id { value: text.into() }), ..Default::default() };
+    phone.write("malik", "lea", text("tu écoutes quoi ?"), false);
+
+    let lea = world.person("lea");
+    let chat = |ask| lea.core.send(Command::SpotifyJam(Ask::Chat(ask)));
+    let person = |name: &str| ChatTarget::Person(name.into());
+    lea.core.send(Command::AllowSpotifyJams(true));
+    lea.core.send(Command::SpotifyJam(Ask::Login));
+    world.approve_jams(&lea);
+
+    let state = lea.wait("conversations", |state| chats(state).len() == 1);
+    assert_eq!((chats(&state)[0].name.as_str(), chats(&state)[0].unread, state.spotify_jam.unread()), ("Malik", true, 1));
+
+    // Lire, puis répondre dans la conversation déjà ouverte.
+    chat(ChatAsk::Show(person("malik")));
+    lea.wait("message de Malik", |state| shown(state) == ["tu écoutes quoi ?"]);
+    assert!(!phone.seen_by("lea", "malik"), "ouvrir ne suffit pas : la fenêtre peut être derrière une autre");
+    chat(ChatAsk::Seen);
+    lea.wait("lu", |state| state.spotify_jam.unread() == 0);
+    assert!(phone.seen_by("lea", "malik"));
+    chat(ChatAsk::Say("ça".into()));
+    chat(ChatAsk::Share { to: person("malik"), uri: uri(5) });
+    noticed(&lea, "Titre envoyé");
+    lea.wait("réponse affichée", |state| shown(state) == ["tu écoutes quoi ?", "ça", "Avant la pluie"]);
+    let line = |who: &str, what: &str| (who.to_owned(), what.to_owned());
+    assert_eq!(phone.between("lea", "malik")[1..], [line("lea", "ça"), line("lea", &uri(5))]);
+
+    // Regarder quelqu'un n'écrit à personne : la conversation naît avec le premier message.
+    chat(ChatAsk::Show(person("nina")));
+    let empty = |state: &State| state.spotify_jam.chat.as_ref().is_some_and(|chat| chat.name == "Nina" && chat.messages.is_some());
+    lea.wait("page vide", empty);
+    assert_eq!(phone.count(), 1);
+    chat(ChatAsk::Say("coucou".into()));
+    chat(ChatAsk::Say("c'est Léa".into()));
+    lea.wait("premiers messages", |state| shown(state) == ["coucou", "c'est Léa"]);
+    assert_eq!((phone.count(), phone.between("nina", "lea").len()), (2, 2));
+
+    // Refusé : le texte revient, et rien n'est tenté une seconde fois.
+    chat(ChatAsk::Show(person("zoé")));
+    chat(ChatAsk::Say("hé".into()));
+    noticed(&lea, "Spotify refuse");
+    let state = lea.wait("texte rendu", |state| state.spotify_jam.chat.as_ref().is_some_and(|chat| chat.unsent.is_some()));
+    assert_eq!(state.spotify_jam.chat.as_ref().unwrap().unsent.as_ref().unwrap().1, "hé");
+    assert_eq!(state.spotify_jam.step, Step::Ready);
+
+    // Une demande à accepter. Répondre relit la liste.
+    phone.write("oda", "lea", text("salut, c'est Oda"), true);
+    chat(ChatAsk::Share { to: person("malik"), uri: uri(3) });
+    let asks = |state: &State, wanted| chats(state).iter().any(|chat| chat.name == "Oda" && chat.request == wanted);
+    let state = lea.wait("demande", |state| asks(state, ChatRequest::Received));
+    noticed(&lea, "Oda : salut");
+    let id = chats(&state).iter().find(|chat| chat.name == "Oda").unwrap().id.clone();
+    chat(ChatAsk::Answer { chat: id, accept: true });
+    lea.wait("acceptée", |state| asks(state, ChatRequest::None));
 }

@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::chats::Chats;
 use crate::player::Players;
 
 const NAMES: [&str; 12] = [
@@ -197,6 +198,7 @@ struct Shared {
     jam: Mutex<Vec<String>>,
     changed: Mutex<Changed>,
     speakers: Mutex<HashMap<String, Speaker>>,
+    chats: Chats,
 }
 
 /// Lien d'invitation de ce Jam.
@@ -223,6 +225,7 @@ impl Spotify {
             jam: Mutex::default(),
             changed: Mutex::default(),
             speakers: Mutex::default(),
+            chats: Chats::default(),
         });
         let router = Router::new()
             .route("/api/token", post(token))
@@ -231,6 +234,7 @@ impl Spotify {
             .route("/social-connect/v2/sessions/{*path}", axum::routing::any(jam))
             .route("/url-dispenser/v1/generate-url", post(|| async { Json(json!({ "shareable_url": JAM_SHORT_LINK })) }))
             .route("/listening-activity/v1/feed", post(listening))
+            .route("/speechless/v1/{*path}", post(speechless))
             .route("/user-profile-view/v3/profile/{id}", on_get(profile))
             .route("/metadata/4/track/{gid}", on_get(metadata))
             .route("/presence-view/v1/buddylist", on_get(|| async { Json(json!({ "friends": [] })) }))
@@ -243,6 +247,11 @@ impl Spotify {
     /// Quelqu'un lance un Jam depuis l'application de Spotify.
     pub fn start_jam(&self, host: &str) {
         *self.shared.jam.lock().unwrap() = vec![host.to_owned()];
+    }
+
+    /// La messagerie, vue par ceux qui n'ont que l'application de Spotify.
+    pub fn chats(&self) -> &Chats {
+        &self.shared.chats
     }
 
     pub fn end_jam(&self) {
@@ -297,6 +306,16 @@ async fn jam(State(shared): State<Arc<Shared>>, method: Method, Path(path): Path
         "is_session_owner": members[0] == name, "session_members": people, "maxMemberCount": 32,
     }))
     .into_response()
+}
+
+async fn speechless(State(shared): State<Arc<Shared>>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(name) = headers.get("authorization").and_then(|value| value.to_str().ok()?.strip_prefix("Bearer token-")) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match shared.chats.answer(name, uri.path(), &body) {
+        Ok(body) => body.into_response(),
+        Err(status) => status.into_response(),
+    }
 }
 
 /// « Activité d'écoute » : des identifiants, et des noms à lire ailleurs. L'ancienne liste reste vide.

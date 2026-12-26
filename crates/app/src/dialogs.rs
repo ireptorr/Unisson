@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Id, Modal, Rect, RichText, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use unisson_core::model::{Card, Playlist, PlaylistEdit, Track};
-use unisson_core::{Command, Remote};
-use unisson_protocol::ClientMessage;
+use unisson_core::{ChatAsk, ChatRequest, ChatTarget, Command, Remote, SpotifyChats, SpotifyFriends};
+use unisson_protocol::{ClientMessage, Profile};
 
 use crate::cover::CoverPicker;
 use crate::cx::Cx;
@@ -18,12 +18,23 @@ const ROW: f32 = 52.0;
 
 pub enum Dialog {
     AddFriend(String),
-    PickPlaylist { tracks: Arc<[Track]>, name: String, playlists: Remote<Vec<Card>> },
+    PickPlaylist {
+        tracks: Arc<[Track]>,
+        name: String,
+        playlists: Remote<Vec<Card>>,
+    },
     NewPlaylist(String),
     EditPlaylist(Box<Editing>),
     Shortcuts,
     PickFriend(Purpose),
-    Confirm { title: String, text: &'static str, action: &'static str, command: Command },
+    /// À qui envoyer un titre, dans la messagerie de Spotify.
+    SendOnSpotify(Track),
+    Confirm {
+        title: String,
+        text: &'static str,
+        action: &'static str,
+        command: Command,
+    },
 }
 
 /// Playlist en cours de modification.
@@ -88,6 +99,7 @@ impl Dialog {
             Self::NewPlaylist(_) => "Nouvelle playlist",
             Self::EditPlaylist(_) => "Modifier la playlist",
             Self::Shortcuts => "Raccourcis clavier",
+            Self::SendOnSpotify(_) => "Envoyer sur Spotify",
             Self::PickFriend(Purpose::Share(_)) => "Envoyer à un ami",
             Self::PickFriend(Purpose::Jam) => "Inviter au jam",
             Self::Confirm { title, .. } => title,
@@ -197,6 +209,25 @@ impl Dialog {
                 });
                 true
             }
+            Self::SendOnSpotify(track) => {
+                let people = spotify_recipients(cx);
+                if people.is_empty() {
+                    widgets::empty(
+                        ui,
+                        "Personne à qui l'envoyer",
+                        "Tes conversations et les gens que tu suis sur Spotify apparaîtront ici.",
+                    );
+                    return false;
+                }
+                let picked = pick(ui, people.len(), |ui, index, rect| {
+                    let (_, person) = &people[index];
+                    widgets::avatar(ui, cx, pos2(rect.left() + 26.0, rect.center().y), 36.0, person, false, RAISED);
+                    person.name.clone()
+                });
+                let Some(index) = picked else { return false };
+                crate::spotify_thread::ask(cx, ChatAsk::Share { to: people[index].0.clone(), uri: track.uri.clone() });
+                true
+            }
             Self::Confirm { text, action, command, .. } => {
                 ui.add(egui::Label::new(widgets::prose(text).color(SOFT)).wrap());
                 ui.add_space(12.0);
@@ -211,6 +242,27 @@ impl Dialog {
             }
         }
     }
+}
+
+/// Les conversations ouvertes, puis les gens suivis avec qui il n'y en a pas encore.
+fn spotify_recipients(cx: &Cx) -> Vec<(ChatTarget, Profile)> {
+    let jam = &cx.state.spotify_jam;
+    let mut people = Vec::new();
+    if let SpotifyChats::Known(chats) = &jam.chats {
+        for chat in chats.iter().filter(|chat| chat.request != ChatRequest::Received) {
+            let person = Profile { id: chat.user.clone().unwrap_or_default(), name: chat.name.clone(), image: chat.image.clone() };
+            people.push((ChatTarget::Chat(chat.id.clone()), person));
+        }
+    }
+    if let SpotifyFriends::Known(friends) = &jam.friends {
+        for friend in friends {
+            if !people.iter().any(|(_, person)| person.id == friend.id) {
+                let person = Profile { id: friend.id.clone(), name: friend.name.clone(), image: friend.image.clone() };
+                people.push((ChatTarget::Person(friend.id.clone()), person));
+            }
+        }
+    }
+    people
 }
 
 impl Editing {

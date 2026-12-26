@@ -21,6 +21,7 @@ mod shelf;
 mod side;
 mod sidebar;
 mod spotify_people;
+mod spotify_thread;
 mod stage;
 pub mod taskbar;
 mod theme;

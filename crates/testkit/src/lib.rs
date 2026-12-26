@@ -4,6 +4,7 @@
 //! Tout est synchrone vu d'ici, parce qu'un [`Core`] amène son propre moteur asynchrone.
 #![allow(clippy::unwrap_used)]
 
+mod chats;
 mod player;
 mod releases;
 mod spotify;

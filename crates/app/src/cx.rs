@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use unisson_core::model::Track;
-use unisson_core::{Command, Core, Preferences, State};
+use unisson_core::{ChatTarget, Command, Core, Preferences, State};
 use unisson_protocol::ClientMessage;
 
 use crate::dialogs::Dialog;
@@ -20,6 +20,8 @@ pub enum Ask {
     Dialog(Box<Dialog>),
     /// Conversation à montrer, ou retour à la liste d'amis.
     Thread(Option<String>),
+    /// La même chose, dans la messagerie de Spotify.
+    Chat(Option<ChatTarget>),
     /// Ouvre un panneau de droite, ou le ferme s'il est déjà là.
     Side(Side),
     Mode(Mode),

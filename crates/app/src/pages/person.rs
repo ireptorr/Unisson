@@ -2,10 +2,10 @@
 
 use eframe::egui::Ui;
 use unisson_core::model::{Card, Kind};
-use unisson_core::{Command, Remote, SpotifyFriends, SpotifyProfile};
+use unisson_core::{ChatTarget, Command, Remote, SpotifyFriends, SpotifyProfile};
 
 use crate::cards::{cards, page_head};
-use crate::cx::Cx;
+use crate::cx::{Ask, Cx};
 use crate::format::count;
 use crate::widgets::{Tone, button, empty, heading, loaded, soft};
 
@@ -53,6 +53,9 @@ impl Person {
                         && button(ui, "Lire son dernier titre", Tone::Main).on_hover_text(&friend.track).clicked()
                     {
                         cx.send(Command::PlayUri(friend.track_uri.clone()));
+                    }
+                    if button(ui, "Écrire", Tone::Quiet).clicked() {
+                        cx.asks.push(Ask::Chat(Some(ChatTarget::Person(id.clone()))));
                     }
                     if button(ui, "Copier le lien du profil", Tone::Quiet).clicked() {
                         cx.copy(ui.ctx(), &format!("https://open.spotify.com/user/{id}"), "Lien copié.");

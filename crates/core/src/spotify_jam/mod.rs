@@ -7,9 +7,11 @@
 //!
 //! Les routes viennent de Starless (MIT, Bairon Villar) et de spotify-group-session.
 
+mod chats;
 mod door;
 mod friends;
 mod link;
+pub mod wire;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,6 +27,7 @@ use crate::local::JAM_LOGIN_PATH;
 use crate::secrets::Secrets;
 use crate::spotify::{Auth, Error, Result};
 use crate::texts::Failure;
+pub use chats::{Chat, ChatAsk, ChatBody, ChatMessage, ChatTarget, Chats, OpenChat, Request, preview as chat_preview};
 use door::Door;
 pub use friends::{Friends, SpotifyFriend, SpotifyProfile};
 
@@ -33,6 +36,8 @@ const REFRESH: Duration = Duration::from_secs(12);
 const REFRESH_FRIENDS: Duration = Duration::from_secs(60);
 /// Au-delà, le panneau ne sert plus et chaque nom coûte une demande.
 const MOST_FRIENDS: usize = 50;
+/// Noms de titres gardés en mémoire.
+const MOST_SONGS: usize = 500;
 const PROFILE_PLAYLISTS: u32 = 50;
 const PROFILE_ARTISTS: u32 = 10;
 const SCOPES: &str = "streaming user-read-private user-read-playback-state user-modify-playback-state user-read-currently-playing";
@@ -46,6 +51,16 @@ pub struct SpotifyJam {
     pub room: Option<Room>,
     /// Amis suivis sur Spotify et leur dernière écoute.
     pub friends: Friends,
+    /// Conversations de la messagerie de Spotify.
+    pub chats: Chats,
+    pub chat: Option<OpenChat>,
+}
+
+impl SpotifyJam {
+    pub fn unread(&self) -> u32 {
+        let Chats::Known(chats) = &self.chats else { return 0 };
+        u32::try_from(chats.iter().filter(|chat| chat.unread).count()).unwrap_or(u32::MAX)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -85,6 +100,8 @@ pub enum Ask {
     Leave,
     /// Titres à mettre dans la file du Jam.
     Enqueue(Vec<String>),
+    /// Messages privés.
+    Chat(ChatAsk),
     /// Accord retiré : la connexion est effacée.
     Forget,
 }
@@ -150,6 +167,7 @@ struct Jams {
     /// Noms déjà lus, par identifiant de personne puis par titre.
     people: HashMap<String, friends::Person>,
     songs: HashMap<String, friends::Song>,
+    reading: chats::Reading,
 }
 
 /// Lance la tâche des Jams. Elle n'appelle Spotify qu'après une première demande.
@@ -175,6 +193,7 @@ pub fn start(
         feed_noted: false,
         people: HashMap::new(),
         songs: HashMap::new(),
+        reading: chats::Reading::new(),
     };
     tokio::spawn(jams.run(inbox, wanted));
     (asks, profiles)
@@ -206,6 +225,14 @@ impl Jams {
                     self.refresh().await;
                     self.next_refresh = Instant::now() + REFRESH;
                 }
+                () = sleep_until(self.reading.next_list), if connected => {
+                    let read = self.refresh_chats().await;
+                    self.lost(read);
+                }
+                () = sleep_until(self.reading.next_open), if connected && self.shown.chat.is_some() => {
+                    let read = self.refresh_open().await;
+                    self.lost(read);
+                }
                 () = sleep_until(self.next_friends), if connected => {
                     self.refresh_friends().await;
                     self.next_friends = Instant::now() + REFRESH_FRIENDS;
@@ -215,14 +242,14 @@ impl Jams {
     }
 
     fn show(&mut self, step: Step, room: Option<Room>) {
-        let friends = if matches!(step, Step::Off | Step::LoggedOut) {
-            // La connexion suivante relira la liste tout de suite.
+        let mut next = SpotifyJam { step, login_page: None, room, ..self.shown.clone() };
+        if matches!(step, Step::Off | Step::LoggedOut) {
+            // La connexion suivante relira tout de suite les amis et les messages.
             self.next_friends = Instant::now();
-            Friends::Loading
-        } else {
-            self.shown.friends.clone()
-        };
-        self.publish(SpotifyJam { step, login_page: None, room, friends });
+            self.reading.reset();
+            next = SpotifyJam { step, ..SpotifyJam::default() };
+        }
+        self.publish(next);
     }
 
     fn publish(&mut self, next: SpotifyJam) {
@@ -235,6 +262,15 @@ impl Jams {
 
     fn notify(&self, text: impl Into<String>) {
         let _ = self.inputs.send(Input::Notice(text.into()));
+    }
+
+    /// Une lecture de fond qui rate reviendra : seule une connexion perdue se dit.
+    fn lost(&mut self, read: Result<()>) {
+        match read {
+            Err(Error::LoggedOut) => self.failed(&Error::LoggedOut),
+            Err(error) => tracing::warn!(%error, "messages Spotify non relus"),
+            Ok(()) => {}
+        }
     }
 
     fn failed(&mut self, error: &Error) {
@@ -266,7 +302,7 @@ impl Jams {
             }
             Ask::Login => {
                 let page = self.auth.begin()?;
-                self.publish(SpotifyJam { step: Step::LoggedOut, login_page: Some(page.into()), room: None, friends: Friends::Loading });
+                self.publish(SpotifyJam { step: Step::LoggedOut, login_page: Some(page.into()), ..SpotifyJam::default() });
             }
             Ask::Create => {
                 self.show(Step::Busy, None);
@@ -305,6 +341,7 @@ impl Jams {
                 }
                 self.notify(if count > 1 { format!("{count} titres ajoutés au Jam.") } else { "Titre ajouté au Jam.".to_owned() });
             }
+            Ask::Chat(ask) => self.chat(ask).await?,
             Ask::Forget => {
                 if let Some(room) = self.shown.room.take() {
                     // Au mieux : l'accord est retiré quoi que réponde Spotify.
@@ -382,35 +419,50 @@ impl Jams {
         }
         let mut found = Vec::new();
         for listen in listens.into_iter().take(MOST_FRIENDS) {
-            if !self.people.contains_key(&listen.user) {
-                match self.door.get::<friends::Person>(&friends::person_path(&listen.user, 0, 0)).await {
-                    Ok(person) => drop(self.people.insert(listen.user.clone(), person)),
-                    Err(error) => tracing::warn!(%error, "nom d'un ami non lu"),
-                }
-            }
-            if !self.songs.contains_key(&listen.track_uri)
-                && let Some(path) = friends::song_path(&listen.track_uri)
-            {
-                match self.door.get::<friends::Song>(&path).await {
-                    Ok(song) => drop(self.songs.insert(listen.track_uri.clone(), song)),
-                    Err(error) => tracing::warn!(%error, "titre d'un ami non lu"),
-                }
-            }
-            let person = self.people.get(&listen.user);
-            let song = self.songs.get(&listen.track_uri).cloned().unwrap_or_default();
+            let person = self.person(&listen.user).await;
+            let song = self.song(&listen.track_uri).await;
             found.push(SpotifyFriend {
-                name: person.and_then(|person| person.name.clone()).unwrap_or_else(|| listen.user.clone()),
-                image: person.and_then(|person| person.image_url.clone()).filter(|url| url.starts_with("https://")),
+                name: person.name.unwrap_or_else(|| listen.user.clone()),
+                image: person.image_url.filter(|url| url.starts_with("https://")),
                 id: listen.user,
                 at: listen.at,
                 track_uri: listen.track_uri,
+                artist: song.artists(),
                 track: song.name,
-                artist: song.artist.into_iter().map(|artist| artist.name).collect::<Vec<_>>().join(", "),
             });
         }
-        // Les titres d'hier ne servent plus : on ne garde que ceux affichés.
-        self.songs.retain(|uri, _| found.iter().any(|friend| friend.track_uri == *uri));
         Ok(found)
+    }
+
+    /// Le nom de quelqu'un, demandé une seule fois. Vide si Spotify ne le donne pas.
+    async fn person(&mut self, id: &str) -> friends::Person {
+        if let Some(person) = self.people.get(id) {
+            return person.clone();
+        }
+        match self.door.get::<friends::Person>(&friends::person_path(id, 0, 0)).await {
+            Ok(person) => self.people.entry(id.to_owned()).or_insert(person).clone(),
+            Err(error) => {
+                tracing::warn!(%error, "nom d'une personne non lu");
+                friends::Person::default()
+            }
+        }
+    }
+
+    async fn song(&mut self, uri: &str) -> friends::Song {
+        if let Some(song) = self.songs.get(uri) {
+            return song.clone();
+        }
+        let Some(path) = friends::song_path(uri) else { return friends::Song::default() };
+        if self.songs.len() >= MOST_SONGS {
+            self.songs.clear();
+        }
+        match self.door.get::<friends::Song>(&path).await {
+            Ok(song) => self.songs.entry(uri.to_owned()).or_insert(song).clone(),
+            Err(error) => {
+                tracing::warn!(%error, "titre partagé non lu");
+                friends::Song::default()
+            }
+        }
     }
 
     /// Relit le Jam sans jamais en ouvrir un.
