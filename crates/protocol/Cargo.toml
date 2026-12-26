@@ -1,0 +1,15 @@
+[package]
+name = "unisson-protocol"
+description = "Messages échangés entre l'application et le serveur social"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

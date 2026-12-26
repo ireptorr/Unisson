@@ -1,0 +1,225 @@
+//! Les pages du milieu, et l'historique qui permet d'y revenir telles qu'on les a laissées.
+
+mod collections;
+mod home;
+mod jam;
+mod library;
+mod lyrics;
+mod search;
+mod settings;
+pub mod welcome;
+
+use eframe::egui::{Frame, Id, Margin, ScrollArea, Ui, UiBuilder, vec2};
+use unisson_core::model::Page as Chunk;
+use unisson_core::{Failure, Remote};
+
+use crate::cx::Cx;
+use crate::widgets;
+
+const FADE: f64 = 0.16;
+const HISTORY: usize = 40;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    Home,
+    Library,
+    Search,
+    Playlist(String),
+    Album(String),
+    Artist(String),
+    Queue,
+    Lyrics,
+    Jam,
+    Settings,
+}
+
+enum View {
+    Home(home::Home),
+    Library(library::Library),
+    Search(search::Search),
+    Playlist(Box<collections::Playlist>),
+    Album(collections::Album),
+    Artist(collections::Artist),
+    Queue(jam::Queue),
+    Lyrics(lyrics::Lyrics),
+    Jam(jam::Jam),
+    Settings(settings::Settings),
+}
+
+/// Une page ouverte, avec ses données et sa position de défilement.
+pub struct Page {
+    pub route: Route,
+    view: View,
+    id: Id,
+    shown_at: Option<f64>,
+}
+
+impl Page {
+    fn new(cx: &Cx, route: Route, number: u64) -> Self {
+        let view = match &route {
+            Route::Home => View::Home(home::Home::new(cx)),
+            Route::Library => View::Library(library::Library::default()),
+            Route::Search => View::Search(search::Search::default()),
+            Route::Playlist(id) => View::Playlist(Box::new(collections::Playlist::new(cx, id))),
+            Route::Album(id) => View::Album(collections::Album::new(cx, id)),
+            Route::Artist(id) => View::Artist(collections::Artist::new(cx, id)),
+            Route::Queue => View::Queue(jam::Queue::default()),
+            Route::Lyrics => View::Lyrics(lyrics::Lyrics::default()),
+            Route::Jam => View::Jam(jam::Jam::default()),
+            Route::Settings => View::Settings(settings::Settings::new(cx)),
+        };
+        Self { route, view, id: Id::unique(("page", number)), shown_at: None }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        // Entrée en fondu, avec une montée de quelques pixels.
+        let now = ui.input(|input| input.time);
+        let since = now - *self.shown_at.get_or_insert(now);
+        #[allow(clippy::cast_possible_truncation)]
+        let entry = 1.0 - (1.0 - (since / FADE).min(1.0) as f32).powi(3);
+        let area = ui.max_rect();
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(area.translate(vec2(0.0, 8.0 * (1.0 - entry)))).scope_id(self.id));
+        ui.set_clip_rect(area.intersect(ui.clip_rect()));
+        if entry < 1.0 {
+            ui.set_opacity(entry);
+            ui.ctx().request_repaint();
+        }
+        if let View::Lyrics(lyrics) = &mut self.view {
+            return lyrics.ui(&mut ui, cx);
+        }
+        ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
+            Frame::NONE.inner_margin(Margin { left: 28, right: 28, top: 12, bottom: 48 }).show(ui, |ui| match &mut self.view {
+                View::Home(view) => view.ui(ui, cx),
+                View::Library(view) => view.ui(ui, cx),
+                View::Search(view) => view.ui(ui, cx),
+                View::Playlist(view) => view.ui(ui, cx),
+                View::Album(view) => view.ui(ui, cx),
+                View::Artist(view) => view.ui(ui, cx),
+                View::Queue(view) => view.ui(ui, cx),
+                View::Jam(view) => view.ui(ui, cx),
+                View::Settings(view) => view.ui(ui, cx),
+                View::Lyrics(_) => {}
+            });
+        });
+    }
+
+    pub fn search_text(&mut self) -> Option<&mut String> {
+        if let View::Search(search) = &mut self.view { Some(&mut search.text) } else { None }
+    }
+}
+
+pub struct History {
+    pages: Vec<Page>,
+    current: usize,
+    opened: u64,
+}
+
+impl History {
+    pub fn new(cx: &Cx) -> Self {
+        Self { pages: vec![Page::new(cx, Route::Home, 0)], current: 0, opened: 0 }
+    }
+
+    pub fn current(&mut self) -> &mut Page {
+        &mut self.pages[self.current]
+    }
+
+    pub fn go(&mut self, cx: &Cx, route: Route) {
+        if self.current().route == route {
+            return;
+        }
+        self.opened += 1;
+        self.pages.truncate(self.current + 1);
+        self.pages.push(Page::new(cx, route, self.opened));
+        if self.pages.len() > HISTORY {
+            self.pages.remove(0);
+        }
+        self.current = self.pages.len() - 1;
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.current > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.current + 1 < self.pages.len()
+    }
+
+    pub fn back(&mut self) {
+        self.current = self.current.saturating_sub(1);
+        self.current().shown_at = None;
+    }
+
+    pub fn forward(&mut self) {
+        self.current = (self.current + 1).min(self.pages.len() - 1);
+        self.current().shown_at = None;
+    }
+}
+
+/// Liste chargée morceau par morceau, au fil du défilement.
+pub struct Chunks<T> {
+    pub items: Vec<T>,
+    pub total: usize,
+    next: Option<u32>,
+    pending: Option<Remote<Chunk<T>>>,
+    failure: Option<Failure>,
+}
+
+impl<T> Default for Chunks<T> {
+    fn default() -> Self {
+        Self { items: Vec::new(), total: 0, next: Some(0), pending: None, failure: None }
+    }
+}
+
+impl<T: Clone> Chunks<T> {
+    /// Vrai une fois le premier morceau reçu, même vide.
+    pub fn ready(&self) -> bool {
+        self.next != Some(0)
+    }
+
+    /// Range ce qui est arrivé, puis dessine l'attente ou l'échec. Vrai si la liste peut être montrée.
+    pub fn show(&mut self, ui: &mut Ui, load: impl Fn(u32) -> Remote<Chunk<T>>) -> bool {
+        match self.pending.as_ref().and_then(Remote::get) {
+            Some(Ok(chunk)) => {
+                self.items.extend(chunk.items.iter().cloned());
+                self.total = chunk.total as usize;
+                self.next = chunk.next;
+                self.pending = None;
+            }
+            Some(Err(failure)) => {
+                self.failure = Some(failure);
+                self.pending = None;
+            }
+            None => {}
+        }
+        if self.ready() {
+            return true;
+        }
+        if let Some(failure) = &self.failure {
+            if widgets::failed(ui, failure) {
+                self.failure = None;
+            }
+        } else {
+            if self.pending.is_none() {
+                self.pending = Some(load(0));
+            }
+            widgets::skeleton(ui, 8);
+        }
+        false
+    }
+
+    /// À appeler sous la liste : demande la suite quand la fin approche de l'écran.
+    pub fn more(&mut self, ui: &mut Ui, load: impl Fn(u32) -> Remote<Chunk<T>>) {
+        const AHEAD: f32 = 900.0;
+        let Some(next) = self.next else { return };
+        if let Some(failure) = &self.failure {
+            if widgets::failed(ui, failure) {
+                self.failure = None;
+            }
+            return;
+        }
+        if self.pending.is_none() && ui.cursor().top() < ui.clip_rect().bottom() + AHEAD {
+            self.pending = Some(load(next));
+        }
+        widgets::skeleton(ui, 2);
+    }
+}

@@ -1,0 +1,58 @@
+//! Les erreurs, dites à l'utilisateur.
+
+use unisson_protocol::ErrorCode;
+
+use crate::spotify::Error;
+
+/// Une phrase prête à afficher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure(String);
+
+impl Failure {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        tracing::debug!(%error, "appel à Spotify en échec");
+        Self::new(match error {
+            Error::LoggedOut => "Ta session Spotify a expiré. Reconnecte-toi dans les réglages.",
+            Error::RateLimited(seconds) => return Self(format!("Spotify demande une pause. Réessaie dans {seconds} s.")),
+            Error::Forbidden => "Spotify refuse cette action. Il faut un compte Premium, déclaré dans ton application Spotify.",
+            Error::NotFound => "Spotify ne trouve pas cet élément.",
+            Error::Network(_) => "Connexion impossible. Vérifie ton accès à Internet.",
+            Error::Unexpected(_) => "Spotify a répondu une erreur. Réessaie dans un instant.",
+        })
+    }
+}
+
+pub const OFFLINE: &str = "Tu es hors ligne côté amis. Réessaie une fois la connexion revenue.";
+pub const HOST_ONLY: &str = "Seul l'hôte peut faire ça dans ce jam.";
+
+pub fn social(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::Invalid => "Le serveur n'a pas compris cette demande.",
+        ErrorCode::TooFast => "Doucement, trop de demandes à la fois.",
+        ErrorCode::Unauthorized => "Le serveur ne reconnaît plus ta session.",
+        ErrorCode::OutdatedClient => "Cette version d'Unisson est trop ancienne pour ce serveur.",
+        ErrorCode::SpotifyUnreachable => "Le serveur n'arrive pas à joindre Spotify.",
+        ErrorCode::UnknownCode => "Aucun résultat pour ce code.",
+        ErrorCode::OwnCode => "C'est ton propre code.",
+        ErrorCode::AlreadyFriends => "Vous êtes déjà amis.",
+        ErrorCode::NotFriends => "Vous n'êtes plus amis.",
+        ErrorCode::TooManyFriends => "La liste d'amis est pleine.",
+        ErrorCode::NotInJam => "Tu n'es plus dans un jam.",
+        ErrorCode::JamFull => "Ce jam est complet.",
+        ErrorCode::QueueFull => "La file du jam est pleine.",
+        ErrorCode::HostOnly => HOST_ONLY,
+        ErrorCode::Internal => "Le serveur a eu un problème. Réessaie dans un instant.",
+    }
+}

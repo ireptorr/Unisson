@@ -1,0 +1,253 @@
+//! Cœur d'Unisson, sans interface.
+//!
+//! Un seul chef d'orchestre ([`conductor`]) possède l'état et le fait évoluer, une
+//! entrée à la fois. L'interface lit des instantanés avec [`Core::state`] et envoie des
+//! [`Command`] : elle ne bloque jamais, et rien ne change dans son dos en cours d'image.
+//!
+//! - [`spotify`] : connexion, appels à l'API et modèles réduits ;
+//! - [`player`] : le lecteur officiel, piloté dans une page invisible ;
+//! - [`social`] : liaison avec le serveur d'amis, de messages et de jams ;
+//! - [`jam`] : ce que le lecteur doit faire pour rester avec les autres ;
+//! - [`local`] : le petit serveur local qui sert cette page et le retour de connexion.
+
+mod conductor;
+mod jam;
+mod local;
+mod lyrics;
+mod player;
+mod random;
+mod secrets;
+mod settings;
+mod social;
+mod spotify;
+mod state;
+mod texts;
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use anyhow::Context as _;
+use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, watch};
+
+pub use crate::conductor::Command;
+use crate::conductor::{Conductor, Input};
+use crate::lyrics::Lyrics;
+pub use crate::lyrics::{Line, Wanted};
+pub use crate::player::{Player, Status as PlayerStatus};
+use crate::secrets::Secrets;
+use crate::settings::Settings;
+use crate::social::Link;
+pub use crate::social::Status as LinkStatus;
+use crate::spotify::Auth;
+pub use crate::spotify::model;
+pub use crate::spotify::{Api, RepeatMode};
+pub use crate::state::{Conversation, Notice, Session, Social, State, Thread, from_shared, shareable};
+pub use crate::texts::Failure;
+pub use unisson_protocol as protocol;
+
+/// Adresse de retour à déclarer dans le tableau de bord de Spotify.
+pub const DEFAULT_PORT: u16 = 8974;
+const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub port: u16,
+    pub data: PathBuf,
+    pub spotify_accounts: String,
+    pub spotify_api: String,
+    pub lyrics_api: String,
+    /// Ouvre une adresse dans le navigateur de l'utilisateur.
+    pub browser: fn(&str) -> std::io::Result<()>,
+}
+
+impl Config {
+    /// Les variables ne servent qu'au développement et aux tests.
+    pub fn from_env() -> anyhow::Result<Self> {
+        let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
+        let port = match std::env::var("UNISSON_PORT") {
+            Ok(port) => port.parse().context("UNISSON_PORT n'est pas un numéro de port")?,
+            Err(_) => DEFAULT_PORT,
+        };
+        Ok(Self {
+            port,
+            data: settings::data_dir()?,
+            spotify_accounts: var("UNISSON_SPOTIFY_ACCOUNTS", "https://accounts.spotify.com"),
+            spotify_api: var("UNISSON_SPOTIFY_API", "https://api.spotify.com"),
+            lyrics_api: var("UNISSON_LYRICS_API", "https://lrclib.net"),
+            browser: |url| open::that_detached(url),
+        })
+    }
+}
+
+/// Prévient l'interface qu'elle a quelque chose de neuf à dessiner.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+type Slot<T> = Mutex<Option<Result<Arc<T>, Failure>>>;
+
+/// Une donnée demandée en arrière-plan. `None` tant qu'elle charge.
+pub struct Remote<T>(Arc<Slot<T>>);
+
+impl<T> Clone for Remote<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Remote<T> {
+    pub fn get(&self) -> Option<Result<Arc<T>, Failure>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Le cœur en marche. Il s'arrête quand cette valeur disparaît.
+pub struct Core {
+    runtime: Option<Runtime>,
+    inputs: mpsc::UnboundedSender<Input>,
+    state: watch::Receiver<Arc<State>>,
+    api: Arc<Api>,
+    lyrics: Arc<Lyrics>,
+    http: reqwest::Client,
+    /// Origine de confiance pour les images, en plus de `https` : un faux Spotify pendant les tests.
+    spotify_api: String,
+    wake: Wake,
+    player_page: String,
+    key: String,
+}
+
+impl Core {
+    /// Démarre tout en arrière-plan. Échoue si le port local est occupé.
+    pub fn start(config: Config, wake: Wake) -> anyhow::Result<Self> {
+        // `ring` se compile partout sans outil supplémentaire, contrairement à `aws-lc`.
+        // Sans effet si un fournisseur est déjà en place, ce qui convient tout autant.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build()?;
+        let inside = runtime.enter();
+        let listener = runtime.block_on(TcpListener::bind(("127.0.0.1", config.port))).context("port local indisponible")?;
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+        std::fs::create_dir_all(&config.data).context("dossier de données inaccessible")?;
+
+        let http = reqwest::Client::builder()
+            .timeout(HTTP_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("Unisson/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        let (inputs, inbox) = mpsc::unbounded_channel();
+        let settings = Arc::new(Settings::load(&config.data));
+        let secrets = Arc::new(Secrets::new(&config.data));
+        let auth =
+            Arc::new(Auth::new(http.clone(), Arc::clone(&secrets), &settings, config.spotify_accounts, format!("{origin}/callback")));
+        let api = Arc::new(Api::new(http.clone(), Arc::clone(&auth), config.spotify_api.clone()));
+        let link = Link::start(http.clone(), Arc::clone(&auth), secrets, Arc::clone(&settings), inputs.clone());
+        let key = random::secret();
+
+        let conductor =
+            Conductor::new(Arc::clone(&auth), Arc::clone(&api), link, settings, inputs.clone(), Arc::clone(&wake), config.browser);
+        let state = conductor.watch();
+        tokio::spawn(conductor.run(inbox));
+        tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, inputs.clone()));
+        drop(inside);
+        Ok(Self {
+            runtime: Some(runtime),
+            inputs,
+            state,
+            api,
+            lyrics: Arc::new(Lyrics::new(http.clone(), config.lyrics_api)),
+            http,
+            spotify_api: config.spotify_api,
+            wake,
+            player_page: format!("{origin}/player"),
+            key,
+        })
+    }
+
+    pub fn state(&self) -> Arc<State> {
+        Arc::clone(&self.state.borrow())
+    }
+
+    pub fn send(&self, command: Command) {
+        // Le chef d'orchestre vit aussi longtemps que `self`.
+        let _ = self.inputs.send(Input::Command(command));
+    }
+
+    /// Lance une lecture de données sans bloquer l'interface.
+    pub fn fetch<T, F>(&self, load: impl FnOnce(Arc<Api>) -> F) -> Remote<T>
+    where
+        T: Send + Sync + 'static,
+        F: Future<Output = Result<T, spotify::Error>> + Send + 'static,
+    {
+        let load = load(Arc::clone(&self.api));
+        self.background(async move { load.await.map_err(Failure::from) })
+    }
+
+    pub fn lyrics(&self, wanted: Wanted) -> Remote<Vec<Line>> {
+        let lyrics = Arc::clone(&self.lyrics);
+        self.background(async move { lyrics.find(&wanted).await })
+    }
+
+    /// Télécharge une image et la confie à `decode`, hors du fil de l'interface.
+    pub fn image<T: Send + Sync + 'static>(&self, url: &str, decode: impl FnOnce(&[u8]) -> Option<T> + Send + 'static) -> Remote<T> {
+        const MAX_BYTES: u64 = 8 * 1024 * 1024;
+        let broken = || Failure::new("image indisponible");
+        let allowed = url.starts_with("https://") || url.starts_with(&self.spotify_api);
+        let request = self.http.get(url);
+        self.background(async move {
+            if !allowed {
+                return Err(broken());
+            }
+            let response = request.send().await.and_then(reqwest::Response::error_for_status).map_err(|_| broken())?;
+            if response.content_length().is_some_and(|length| length > MAX_BYTES) {
+                return Err(broken());
+            }
+            let bytes = response.bytes().await.map_err(|_| broken())?;
+            tokio::task::spawn_blocking(move || decode(&bytes)).await.ok().flatten().ok_or_else(broken)
+        })
+    }
+
+    fn background<T: Send + Sync + 'static>(&self, work: impl Future<Output = Result<T, Failure>> + Send + 'static) -> Remote<T> {
+        let slot = Arc::new(Mutex::new(None));
+        let (filled, wake) = (Arc::clone(&slot), Arc::clone(&self.wake));
+        if let Some(runtime) = &self.runtime {
+            runtime.spawn(async move {
+                let result = work.await.map(Arc::new);
+                *filled.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+                wake();
+            });
+        }
+        Remote(slot)
+    }
+
+    /// Page du lecteur officiel, à ouvrir dans une vue web invisible.
+    pub fn player_page(&self) -> &str {
+        &self.player_page
+    }
+
+    /// Clé que cette page doit présenter, tirée à chaque lancement.
+    pub fn player_key(&self) -> &str {
+        &self.key
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        // Une requête en cours ne doit pas retenir la fermeture de la fenêtre.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(Duration::from_millis(300));
+        }
+    }
+}
+
+/// Demande à la fenêtre déjà ouverte de revenir devant. Faux si le port est tenu par un autre programme.
+pub fn focus_running(port: u16) -> bool {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
+    let request = async {
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build()?;
+        client.post(format!("http://127.0.0.1:{port}{}", local::FOCUS_PATH)).header(local::FOCUS_HEADER, "1").send().await
+    };
+    runtime.block_on(request).is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT)
+}

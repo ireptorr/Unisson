@@ -1,0 +1,255 @@
+//! Le lecteur officiel de Spotify, vu du Rust : ce que sa page annonce et ce qu'on lui ordonne.
+
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::spotify::RepeatMode;
+use crate::spotify::model::{Named, Track, raw};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    Loading,
+    Ready,
+    /// Connexion perdue ; le SDK la rétablit de lui-même.
+    Lost,
+    Failed(&'static str),
+}
+
+#[derive(Debug, Clone)]
+pub struct Player {
+    pub status: Status,
+    pub track: Option<Track>,
+    /// Adresse demandée, quand Spotify la remplace par un équivalent disponible dans le pays.
+    pub asked_uri: Option<String>,
+    pub paused: bool,
+    /// Position vraie à l'instant `at`.
+    pub position: Duration,
+    pub at: Instant,
+    pub duration: Duration,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub volume: f32,
+    /// Lecture demandée, son pas encore sorti.
+    pub starting: bool,
+    /// Le titre en cours est dans les titres likés ; `None` tant qu'on ne sait pas.
+    pub saved: Option<bool>,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            status: Status::Loading,
+            track: None,
+            asked_uri: None,
+            paused: true,
+            position: Duration::ZERO,
+            at: Instant::now(),
+            duration: Duration::ZERO,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            volume: 0.6,
+            starting: false,
+            saved: None,
+        }
+    }
+}
+
+impl Player {
+    pub fn position_at(&self, now: Instant) -> Duration {
+        let elapsed = if self.paused { Duration::ZERO } else { now.saturating_duration_since(self.at) };
+        (self.position + elapsed).min(self.duration)
+    }
+
+    pub fn is_current(&self, uri: &str) -> bool {
+        self.track.as_ref().is_some_and(|track| track.uri == uri) || self.asked_uri.as_deref() == Some(uri)
+    }
+
+    /// Fixe la position sans attendre la confirmation du lecteur : le curseur suit le doigt.
+    pub fn jump(&mut self, position: Duration) {
+        self.position = position.min(self.duration);
+        self.at = Instant::now();
+    }
+
+    pub fn apply(&mut self, state: Option<SdkState>) {
+        let now = Instant::now();
+        let Some(state) = state else {
+            // Lecture reprise sur un autre appareil, ou lecteur vidé.
+            self.position = self.position_at(now);
+            self.at = now;
+            self.paused = true;
+            return;
+        };
+        let item = state.track_window.current_track;
+        self.asked_uri = item.as_ref().and_then(|item| item.linked_from.as_ref()?.uri.clone());
+        let track = item.and_then(SdkTrack::track);
+        if self.track.as_ref().map(|known| &known.uri) != track.as_ref().map(|track| &track.uri) {
+            self.saved = None;
+            self.track = track;
+        }
+        self.paused = state.paused;
+        self.position = millis(state.position);
+        self.at = now;
+        self.duration = millis(state.duration);
+        self.shuffle = state.shuffle;
+        self.repeat = match state.repeat_mode {
+            1 => RepeatMode::Context,
+            2 => RepeatMode::Track,
+            _ => RepeatMode::Off,
+        };
+        self.starting = self.starting && state.paused;
+    }
+}
+
+/// Le SDK rend parfois des positions à virgule, et négatives juste au démarrage.
+fn millis(value: f64) -> Duration {
+    Duration::try_from_secs_f64(value / 1000.0).unwrap_or_default()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum PageEvent {
+    Token,
+    Ready { device: String },
+    Lost,
+    State { state: Option<SdkState> },
+    Unplayable,
+    Failed { reason: Reason },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Unsupported,
+    Refused,
+    Premium,
+    Download,
+}
+
+impl Reason {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Unsupported => "Ce système ne sait pas lire les titres protégés de Spotify.",
+            Self::Refused => "Spotify refuse la connexion du lecteur. Reconnecte-toi dans les réglages.",
+            Self::Premium => "La lecture demande un compte Spotify Premium.",
+            Self::Download => "Le lecteur de Spotify n'a pas pu être téléchargé.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum PageOrder {
+    Start { volume: f32 },
+    Token { token: String },
+    Pause,
+    Resume,
+    Next,
+    Previous,
+    Seek { position: u64 },
+    Volume { volume: f32 },
+    Reset,
+}
+
+/// L'oreille suit une courbe : au carré, le milieu du curseur sonne à moitié.
+pub fn loudness(slider: f32) -> f32 {
+    slider.clamp(0.0, 1.0).powi(2)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SdkState {
+    track_window: TrackWindow,
+    paused: bool,
+    #[serde(default)]
+    position: f64,
+    #[serde(default)]
+    duration: f64,
+    #[serde(default)]
+    shuffle: bool,
+    #[serde(default)]
+    repeat_mode: u8,
+}
+
+#[derive(Debug, Deserialize)]
+struct TrackWindow {
+    current_track: Option<SdkTrack>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SdkTrack {
+    uri: Option<String>,
+    name: String,
+    #[serde(default)]
+    artists: Vec<Linked>,
+    album: Option<SdkAlbum>,
+    #[serde(default)]
+    duration_ms: u64,
+    linked_from: Option<From>,
+}
+
+#[derive(Debug, Deserialize)]
+struct From {
+    uri: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Linked {
+    name: String,
+    uri: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SdkAlbum {
+    name: String,
+    uri: Option<String>,
+    images: Option<Vec<raw::Image>>,
+}
+
+fn named(name: String, uri: Option<String>) -> Named {
+    Named { id: uri.as_deref().and_then(|uri| uri.rsplit(':').next()).filter(|id| !id.is_empty()).map(str::to_owned), name }
+}
+
+impl SdkTrack {
+    fn track(self) -> Option<Track> {
+        let (album, image) = match self.album {
+            Some(album) => (Some(named(album.name, album.uri)), raw::largest(album.images)),
+            None => (None, None),
+        };
+        Some(Track {
+            uri: self.uri?,
+            name: self.name,
+            artists: self.artists.into_iter().map(|artist| named(artist.name, artist.uri)).collect(),
+            album,
+            image,
+            duration_ms: self.duration_ms,
+            playable: true,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lit_l_etat_du_lecteur_officiel() {
+        let json = r#"{"event":"state","state":{"paused":false,"position":1500.4,"duration":200000,"shuffle":true,"repeat_mode":2,"context":{"uri":null},
+            "track_window":{"current_track":{"uri":"spotify:track:b","name":"B","duration_ms":200000,"linked_from":{"uri":"spotify:track:a"},
+            "artists":[{"name":"X","uri":"spotify:artist:x1"}],
+            "album":{"name":"Al","uri":"spotify:album:y1","images":[{"url":"p","width":64},{"url":"g","width":640}]}},"next_tracks":[]}}}"#;
+        let PageEvent::State { state } = serde_json::from_str(json).unwrap() else { panic!() };
+        let mut player = Player::default();
+        player.apply(state);
+        let track = player.track.clone().unwrap();
+        assert_eq!(
+            (track.artists[0].id.as_deref(), track.album.unwrap().id.as_deref(), track.image.as_deref()),
+            (Some("x1"), Some("y1"), Some("g"))
+        );
+        assert!(player.is_current("spotify:track:a") && player.is_current("spotify:track:b") && !player.is_current("spotify:track:c"));
+        assert_eq!(player.repeat, RepeatMode::Track);
+        assert_eq!(player.position_at(player.at + Duration::from_secs(2)).as_secs(), 3);
+        player.apply(None);
+        assert!(player.paused);
+    }
+}
