@@ -1,6 +1,6 @@
 //! Les amis suivis dans l'application de Spotify, avec leur dernière écoute.
 
-use eframe::egui::{CursorIcon, Id, OpenUrl, Popup, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{CursorIcon, Id, Popup, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use unisson_core::{Command, SpotifyFriend, SpotifyFriends, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
 use unisson_protocol::Profile;
 
@@ -92,8 +92,8 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, friend: &SpotifyFriend) {
         if menu_item(ui, icons::PLAY_FILLED, "Lire ce titre", false) {
             cx.send(Command::PlayUri(friend.track_uri.clone()));
         }
-        if menu_item(ui, icons::USER_ROUND, "Voir son profil Spotify", false) {
-            ui.ctx().open_url(OpenUrl::new_tab(format!("https://open.spotify.com/user/{}", friend.id)));
+        if menu_item(ui, icons::USER_ROUND, "Voir son profil", false) {
+            cx.go(Route::Person(friend.id.clone()));
         }
     });
 }

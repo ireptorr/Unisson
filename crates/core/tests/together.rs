@@ -287,6 +287,7 @@ fn rejoint_un_jam_de_l_appli_spotify() {
         lea.wait("amis Spotify", |state| matches!(&state.spotify_jam.friends, SpotifyFriends::Known(friends) if friends.len() == 2));
     let SpotifyFriends::Known(friends) = &state.spotify_jam.friends else { unreachable!() };
     assert_eq!((friends[0].name.as_str(), friends[0].track_uri.as_str()), ("Malik", uri(5).as_str()));
+    assert_eq!((friends[0].track.as_str(), friends[0].artist.as_str()), ("Avant la pluie", "Tempête Calme"));
 
     lea.core.send(Command::Enqueue(liked(&lea)[4].clone()));
     noticed(&lea, "ajouté au Jam");

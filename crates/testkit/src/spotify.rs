@@ -56,9 +56,9 @@ fn id(kind: char, number: usize) -> String {
     format!("{kind}{number:0>21}")
 }
 
-/// Adresse du titre numéro `number`.
+/// Adresse du titre numéro `number`. Elle commence par 7 au plus : au-delà, un vrai identifiant déborde.
 pub fn uri(number: usize) -> String {
-    format!("spotify:track:{}", id('t', number))
+    format!("spotify:track:{}", id('7', number))
 }
 
 struct Catalog(String);
@@ -88,7 +88,7 @@ impl Catalog {
             artists.push(self.artist(number + 3));
         }
         json!({
-            "type": "track", "id": id('t', number), "uri": uri(number), "name": NAMES[number % NAMES.len()], "artists": artists, "album": self.album(number),
+            "type": "track", "id": id('7', number), "uri": uri(number), "name": NAMES[number % NAMES.len()], "artists": artists, "album": self.album(number),
             "duration_ms": if number == 1 { SHORT_MS } else { 170_000 + number as u64 * 7_300 % 120_000 }, "is_playable": true, "explicit": number % 6 == 3, "disc_number": 1,
         })
     }
@@ -316,7 +316,11 @@ async fn listening() -> Json<Value> {
 async fn profile(Path(id): Path<String>) -> Json<Value> {
     let mut letters = id.chars();
     let name: String = letters.next().unwrap().to_uppercase().chain(letters).collect();
-    Json(json!({ "uri": format!("spotify:user:{id}"), "name": name }))
+    Json(json!({
+        "uri": format!("spotify:user:{id}"), "name": name, "followers_count": 12, "following_count": 8,
+        "public_playlists": [{ "uri": format!("spotify:playlist:{}", self::id('p', 1)), "name": PLAYLISTS[1], "owner_name": name }],
+        "recently_played_artists": [{ "uri": format!("spotify:artist:{}", self::id('a', 0)), "name": ARTISTS[0] }],
+    }))
 }
 
 /// Les adresses internes nomment les titres en hexadécimal.

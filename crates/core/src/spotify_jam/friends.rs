@@ -10,6 +10,8 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::spotify::model::{Card, Kind};
+
 const FEED_DEPTH: usize = 7;
 pub const LIST: &str = "/presence-view/v1/buddylist";
 pub const FEED: &str = "/listening-activity/v1/feed";
@@ -61,6 +63,71 @@ struct RawTrack {
     uri: String,
     name: String,
     artist: Option<Named>,
+}
+
+/// Le profil public de quelqu'un, tel que le montre l'application de Spotify.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotifyProfile {
+    pub name: String,
+    pub image: Option<String>,
+    pub followers: Option<u64>,
+    pub following: Option<u64>,
+    pub artists: Vec<Card>,
+    pub playlists: Vec<Card>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RawProfile {
+    name: Option<String>,
+    image_url: Option<String>,
+    followers_count: Option<u64>,
+    following_count: Option<u64>,
+    #[serde(default)]
+    recently_played_artists: Vec<RawCard>,
+    #[serde(default)]
+    public_playlists: Vec<RawCard>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCard {
+    uri: Option<String>,
+    name: Option<String>,
+    image_url: Option<String>,
+    owner_name: Option<String>,
+}
+
+/// Une image s'annonce par son adresse, ou par un identifiant `spotify:image:`.
+fn image(text: Option<String>) -> Option<String> {
+    let text = text?;
+    match text.strip_prefix("spotify:image:") {
+        Some(id) => id.bytes().all(|byte| byte.is_ascii_alphanumeric()).then(|| format!("https://i.scdn.co/image/{id}")),
+        None => text.starts_with("https://").then_some(text),
+    }
+}
+
+impl RawProfile {
+    pub fn profile(self, id: &str) -> SpotifyProfile {
+        let cards = |list: Vec<RawCard>, kind: Kind, prefix: &str| {
+            let card = |raw: RawCard| {
+                let uri = raw.uri?;
+                let id = uri.strip_prefix(prefix)?.to_owned();
+                let detail = match raw.owner_name {
+                    Some(owner) => format!("Playlist · {owner}"),
+                    None => (if kind == Kind::Artist { "Artiste" } else { "Playlist" }).to_owned(),
+                };
+                Some(Card { kind, id, uri, name: raw.name?, detail, image: image(raw.image_url), date: String::new() })
+            };
+            list.into_iter().filter_map(card).collect()
+        };
+        SpotifyProfile {
+            name: self.name.unwrap_or_else(|| id.to_owned()),
+            image: image(self.image_url),
+            followers: self.followers_count,
+            following: self.following_count,
+            artists: cards(self.recently_played_artists, Kind::Artist, "spotify:artist:"),
+            playlists: cards(self.public_playlists, Kind::Playlist, "spotify:playlist:"),
+        }
+    }
 }
 
 /// Une écoute de la nouvelle liste, avant de connaître les noms.
@@ -151,10 +218,10 @@ pub struct Person {
     pub image_url: Option<String>,
 }
 
-pub fn person_path(id: &str) -> String {
+pub fn person_path(id: &str, playlists: u32, artists: u32) -> String {
     // L'identifiant vient de Spotify, mais reste un texte libre dans une adresse.
     let id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
-    format!("/user-profile-view/v3/profile/{id}?playlist_limit=0&artist_limit=0")
+    format!("/user-profile-view/v3/profile/{id}?playlist_limit={playlists}&artist_limit={artists}")
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -272,6 +339,22 @@ mod tests {
         assert!(listens(&serde_json::json!({ "items": [] })).is_empty());
         assert!(song_path(track).is_some_and(|path| path.starts_with("/metadata/4/track/") && path.len() == 50));
         assert_eq!(song_path("spotify:track:trop-court"), None);
+    }
+
+    #[test]
+    fn lit_un_profil_meme_incomplet() {
+        let raw: RawProfile = serde_json::from_value(serde_json::json!({
+            "name": "Lucas", "followers_count": 3,
+            "public_playlists": [
+                { "uri": "spotify:playlist:abc", "name": "Route", "image_url": "spotify:image:ab12", "owner_name": "Lucas" },
+                { "uri": "spotify:playlist:def" },
+            ],
+        }))
+        .unwrap();
+        let profile = raw.profile("lucas");
+        assert_eq!((profile.name.as_str(), profile.followers, profile.following), ("Lucas", Some(3), None));
+        let [card] = &profile.playlists[..] else { panic!("{:?}", profile.playlists) };
+        assert_eq!((card.id.as_str(), card.image.as_deref()), ("abc", Some("https://i.scdn.co/image/ab12")));
     }
 
     #[test]
