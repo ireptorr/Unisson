@@ -89,7 +89,7 @@ impl Stage {
         }
         if IconButton::new(icons::MIC_VOCAL, "Paroles")
             .size(20.0)
-            .lit(self.with_lyrics, crate::theme::MUSIC)
+            .lit(self.with_lyrics, crate::theme::music())
             .show(ui, pos2(right - 42.0, y + 82.0), id.with("paroles"))
             .clicked()
         {

@@ -3,24 +3,25 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, CursorIcon, DragAndDrop, Id, Key, Popup, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Color32, CursorIcon, DragAndDrop, Id, Key, Popup, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
-use unisson_core::Command;
+use unisson_core::{Command, Folder, LibrarySort, LibraryView};
 use unisson_core::model::{Card, Kind};
 
-use crate::cards::{card_menu, card_route, picture, play_card};
+use crate::cards::{card_menu, card_route, picture, play_card, put_in_folder};
 use crate::cx::{Cx, Dragged};
 use crate::dialogs::Dialog;
 use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
-use crate::theme::{MUSIC, ON_MUSIC, PANEL, PEOPLE, QUICK, RAISED, SOFT, TEXT, body, mix, strong, title};
-use crate::widgets::{self, IconButton, menu, menu_item, paint_icon, paint_line};
+use crate::theme::{music, ON_MUSIC, PANEL, PEOPLE, quick, RAISED, SOFT, TEXT, body, mix, strong, title};
+use crate::widgets::{self, IconButton, menu, menu_item, menu_separator, paint_icon, paint_line};
 
 pub const NARROW: f32 = 76.0;
 const ROW: f32 = 60.0;
 const ART: f32 = 46.0;
 const HEAD: f32 = 58.0;
+const COMPACT: f32 = 34.0;
 
 const FILTERS: [(Kind, &str); 5] = [
     (Kind::Playlist, "Playlists"),
@@ -30,32 +31,58 @@ const FILTERS: [(Kind, &str); 5] = [
     (Kind::Book, "Livres audio"),
 ];
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Sort {
-    #[default]
-    Recent,
-    Name,
-    Creator,
-}
+const SORTS: [(LibrarySort, &str); 4] = [
+    (LibrarySort::Played, "Écoutés récemment"),
+    (LibrarySort::Added, "Ajoutés récemment"),
+    (LibrarySort::Name, "Ordre alphabétique"),
+    (LibrarySort::Creator, "Par créateur"),
+];
 
-const SORTS: [(Sort, &str); 3] = [(Sort::Recent, "Écoutés récemment"), (Sort::Name, "Ordre alphabétique"), (Sort::Creator, "Par créateur")];
+const VIEWS: [(LibraryView, char, &str); 3] = [
+    (LibraryView::Compact, icons::ALIGN_JUSTIFY, "Liste compacte"),
+    (LibraryView::List, icons::LIST, "Liste"),
+    (LibraryView::Grid, icons::LAYOUT_GRID, "Grille"),
+];
 
 #[derive(Clone, PartialEq)]
 struct Made {
     revisions: [u64; 5],
     recent: usize,
     filter: Option<Kind>,
+    mine: bool,
     text: String,
-    sort: Sort,
+    sort: LibrarySort,
+    pins: Vec<String>,
+    folders: Vec<Folder>,
+}
+
+/// Une ligne de la bibliothèque.
+#[derive(Clone)]
+enum Item {
+    /// Titres likés ou épisodes gardés : toujours là, sans être un élément de Spotify.
+    Fixed(Route),
+    Card {
+        card: Card,
+        pinned: bool,
+        /// Rangé dans le dossier ouvert juste au-dessus.
+        inside: bool,
+    },
+    Folder {
+        index: usize,
+        name: String,
+        count: usize,
+        open: bool,
+    },
 }
 
 #[derive(Default)]
 pub struct Sidebar {
     filter: Option<Kind>,
+    /// Seulement les playlists de l'utilisateur.
+    mine: bool,
     text: String,
     searching: bool,
-    sort: Sort,
-    view: Vec<Card>,
+    view: Vec<Item>,
     made: Option<Made>,
 }
 
@@ -73,58 +100,73 @@ impl Sidebar {
     /// Recompose la liste quand ce dont elle dépend a changé, pas à chaque image.
     fn refresh(&mut self, cx: &Cx) {
         let shelf = cx.shelf;
+        let preferences = &cx.state.session.preferences;
         let made = Made {
             revisions: FILTERS.map(|(kind, _)| shelf.of(kind).revision),
             // L'adresse du partage suffit : l'historique est remplacé en entier à chaque lecture.
             recent: Arc::as_ptr(&cx.state.recent) as usize,
             filter: self.filter,
+            mine: self.mine,
             text: self.text.trim().to_lowercase(),
-            sort: self.sort,
+            sort: preferences.library_sort,
+            pins: preferences.pins.clone(),
+            folders: preferences.folders.clone(),
         };
         if self.made.as_ref() == Some(&made) {
             return;
         }
+        let me = shelf.me().map(|me| me.name.clone());
         let kinds = FILTERS.iter().map(|(kind, _)| *kind).filter(|kind| self.filter.is_none_or(|wanted| wanted == *kind));
-        self.view = kinds.flat_map(|kind| shelf.of(kind).items.iter().cloned()).collect();
+        let mut cards: Vec<Card> = kinds.flat_map(|kind| shelf.of(kind).items.iter().cloned()).collect();
+        if self.mine {
+            cards.retain(|card| me.as_ref().is_some_and(|me| card.detail == *me));
+        }
         if !made.text.is_empty() {
-            self.view.retain(|card| card.name.to_lowercase().contains(&made.text) || card.detail.to_lowercase().contains(&made.text));
+            cards.retain(|card| card.name.to_lowercase().contains(&made.text) || card.detail.to_lowercase().contains(&made.text));
         }
-        match self.sort {
+        match made.sort {
             // À égalité, l'ordre de Spotify reste : il est déjà du plus récent au plus ancien.
-            Sort::Recent => {
+            LibrarySort::Played => {
                 let rank = |card: &Card| cx.state.recent.iter().position(|uri| *uri == card.uri).unwrap_or(usize::MAX);
-                self.view.sort_by_cached_key(rank);
+                cards.sort_by_cached_key(rank);
             }
-            Sort::Name => self.view.sort_by_cached_key(|card| card.name.to_lowercase()),
-            Sort::Creator => self.view.sort_by_cached_key(|card| (card.detail.to_lowercase(), card.name.to_lowercase())),
+            LibrarySort::Added => {}
+            LibrarySort::Name => cards.sort_by_cached_key(|card| card.name.to_lowercase()),
+            LibrarySort::Creator => cards.sort_by_cached_key(|card| (card.detail.to_lowercase(), card.name.to_lowercase())),
         }
+        self.view = arranged(cards, &made);
         self.made = Some(made);
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, route: &Route, forced: bool) {
         let area = ui.max_rect();
-        ui.painter().rect_filled(area, 0, PANEL);
         self.refresh(cx);
         ui.spacing_mut().item_spacing.y = 0.0;
         let narrow = area.width() <= NARROW;
         self.head(ui, cx, narrow, forced);
         if !narrow {
             self.filters(ui);
-            self.tools(ui);
+            self.tools(ui, cx);
         }
         let view = std::mem::take(&mut self.view);
+        let style = if narrow { LibraryView::List } else { cx.state.session.preferences.library_view };
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if self.filter.is_none_or(|kind| kind == Kind::Playlist) && self.text.trim().is_empty() {
-                pinned(ui, cx, narrow, icons::HEART_FILLED, "Titres likés", &Route::Liked, route);
-            }
-            if self.filter == Some(Kind::Show) {
-                pinned(ui, cx, narrow, icons::CIRCLE_CHECK, "Épisodes gardés", &Route::Episodes, route);
-            }
             let id = ui.scope_id().with("élément");
-            widgets::visible_rows(ui, view.len(), ROW, |ui, index, rect| {
-                entry(ui, cx, rect, id.with(&view[index].uri), &view[index], narrow, route);
-            });
-            self.end(ui, cx, view.is_empty(), narrow);
+            if style == LibraryView::Grid {
+                grid(ui, cx, id, &view, route);
+            } else {
+                let height = if style == LibraryView::Compact { COMPACT } else { ROW };
+                widgets::visible_rows(ui, view.len(), height, |ui, index, rect| {
+                    row(ui, cx, rect, id, &view[index], Shape { narrow, compact: style == LibraryView::Compact }, route);
+                });
+            }
+            self.end(ui, cx, !view.iter().any(|item| matches!(item, Item::Card { .. })), narrow);
+            if !narrow {
+                // Le vide sous la liste a son menu, comme dans Spotify.
+                let rest = ui.available_rect_before_wrap();
+                let below = ui.interact(rect_below(rest, area), id.with("vide"), Sense::CLICK);
+                menu(Popup::context_menu(&below), |ui| create_menu(ui, cx));
+            }
         });
         self.view = view;
     }
@@ -157,10 +199,8 @@ impl Sidebar {
         if open.clicked() {
             cx.go(Route::Library);
         }
-        if IconButton::new(icons::PLUS, "Créer une playlist").size(20.0).show(ui, pos2(rect.right() - 28.0, y), id.with("créer")).clicked()
-        {
-            cx.open(Dialog::NewPlaylist(String::new()));
-        }
+        let create = IconButton::new(icons::PLUS, "Créer").size(20.0).show(ui, pos2(rect.right() - 28.0, y), id.with("créer"));
+        menu(Popup::menu(&create), |ui| create_menu(ui, cx));
     }
 
     fn filters(&mut self, ui: &mut Ui) {
@@ -170,29 +210,43 @@ impl Sidebar {
                 ui.set_min_height(36.0);
                 ui.add_space(9.0);
                 if self.filter.is_some() && widgets::round_button(ui, icons::X, "Tout afficher", false, SOFT).clicked() {
-                    self.filter = None;
+                    (self.filter, self.mine) = (None, false);
                 }
                 for (kind, label) in FILTERS {
                     let on = self.filter == Some(kind);
                     if (self.filter.is_none() || on) && widgets::chip(ui, label, on).clicked() {
                         self.filter = (!on).then_some(kind);
+                        self.mine = false;
                     }
+                }
+                if self.filter == Some(Kind::Playlist) && widgets::chip(ui, "Par toi", self.mine).clicked() {
+                    self.mine = !self.mine;
                 }
             });
         });
         ui.add_space(6.0);
     }
 
-    fn tools(&mut self, ui: &mut Ui) {
+    fn tools(&mut self, ui: &mut Ui, cx: &Cx) {
         let (id, rect) = ui.allocate_space(vec2(ui.available_width(), 44.0));
         let y = rect.center().y;
         let right = rect.right() - 14.0;
-        let sort = IconButton::new(icons::SORT, "Trier la bibliothèque").size(16.0).show(ui, pos2(right - 12.0, y), id.with("tri"));
+        let preferences = &cx.state.session.preferences;
+        let (sorted, shown) = (preferences.library_sort, preferences.library_view);
+        let icon = VIEWS.iter().find(|(view, ..)| *view == shown).map_or(icons::LIST, |(_, icon, _)| *icon);
+        let sort = IconButton::new(icon, "Trier et afficher").size(17.0).show(ui, pos2(right - 12.0, y), id.with("tri"));
         menu(Popup::menu(&sort), |ui| {
+            caption(ui, "Trier par");
             for (sort, label) in SORTS {
-                let icon = if self.sort == sort { icons::CHECK } else { ' ' };
-                if menu_item(ui, icon, label, false) {
-                    self.sort = sort;
+                if menu_item(ui, if sorted == sort { icons::CHECK } else { ' ' }, label, false) {
+                    cx.prefer(|preferences| preferences.library_sort = sort);
+                }
+            }
+            menu_separator(ui);
+            caption(ui, "Afficher en");
+            for (view, icon, label) in VIEWS {
+                if menu_item(ui, if shown == view { icons::CHECK } else { icon }, label, false) {
+                    cx.prefer(|preferences| preferences.library_view = view);
                 }
             }
         });
@@ -214,7 +268,7 @@ impl Sidebar {
         {
             self.searching = true;
         }
-        let label = SORTS.iter().find(|(sort, _)| *sort == self.sort).map_or("", |(_, label)| label);
+        let label = SORTS.iter().find(|(sort, _)| *sort == sorted).map_or("", |(_, label)| label);
         ui.painter().text(pos2(right - 32.0, y), egui::Align2::RIGHT_CENTER, label, body(13.0), SOFT);
     }
 
@@ -239,80 +293,328 @@ impl Sidebar {
     }
 }
 
+/// Range les cartes : l'épinglé d'abord, puis les dossiers avec leur contenu, puis le reste.
+fn arranged(cards: Vec<Card>, made: &Made) -> Vec<Item> {
+    let plain = made.text.is_empty() && !made.mine;
+    let mut view = Vec::new();
+    if plain && made.filter.is_none_or(|kind| kind == Kind::Playlist) {
+        view.push(Item::Fixed(Route::Liked));
+    }
+    if plain && (made.filter == Some(Kind::Show)) {
+        view.push(Item::Fixed(Route::Episodes));
+    }
+    // Une recherche ou un filtre montrent tout à plat : un dossier fermé y cacherait des résultats.
+    let folders = plain && made.filter.is_none_or(|kind| kind == Kind::Playlist);
+    let (mut pinned, mut rest): (Vec<Card>, Vec<Card>) = cards.into_iter().partition(|card| made.pins.contains(&card.uri));
+    pinned.sort_by_cached_key(|card| made.pins.iter().position(|uri| *uri == card.uri));
+    view.extend(pinned.into_iter().map(|card| Item::Card { card, pinned: true, inside: false }));
+    if folders {
+        for (index, folder) in made.folders.iter().enumerate() {
+            let (inside, others): (Vec<Card>, Vec<Card>) = rest.into_iter().partition(|card| folder.items.contains(&card.uri));
+            rest = others;
+            view.push(Item::Folder { index, name: folder.name.clone(), count: inside.len(), open: folder.open });
+            if folder.open {
+                view.extend(inside.into_iter().map(|card| Item::Card { card, pinned: false, inside: true }));
+            }
+        }
+    }
+    view.extend(rest.into_iter().map(|card| Item::Card { card, pinned: false, inside: false }));
+    view
+}
+
+fn rect_below(rest: Rect, area: Rect) -> Rect {
+    Rect::from_min_max(rest.min, pos2(rest.right(), area.bottom().max(rest.top())))
+}
+
+fn caption(ui: &mut Ui, text: &str) {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 26.0));
+    paint_line(ui, pos2(rect.left() + 12.0, rect.center().y), text, strong(12.5), SOFT, rect.width() - 20.0);
+}
+
+fn create_menu(ui: &mut Ui, cx: &mut Cx) {
+    if menu_item(ui, icons::LIST_MUSIC, "Créer une playlist", false) {
+        cx.open(Dialog::NewPlaylist(String::new()));
+    }
+    if menu_item(ui, icons::FOLDER_PLUS, "Créer un dossier", false) {
+        cx.open(Dialog::NewFolder { name: String::new(), item: None });
+    }
+    if menu_item(ui, icons::HEADPHONES, "Lancer un Jam", false) {
+        cx.go(Route::Jam);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Shape {
+    narrow: bool,
+    compact: bool,
+}
+
 fn background(ui: &Ui, rect: Rect, id: Id, on: bool, hovered: bool) -> Rect {
     let frame = rect.shrink2(vec2(6.0, 1.0));
-    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), hovered, QUICK);
-    let fill = if on { 1.0 } else { hover * 0.6 };
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), hovered, quick());
+    let fill = if on { 22.0 + 10.0 * hover } else { 15.0 * hover };
     if fill > 0.0 {
-        ui.painter().rect_filled(frame, 10, RAISED.gamma_multiply(fill));
+        ui.painter().rect_filled(frame, 8, Color32::from_white_alpha(widgets::round(fill)));
     }
     frame
 }
 
-fn art_rect(rect: Rect, narrow: bool) -> Rect {
-    let x = if narrow { rect.center().x } else { rect.left() + 14.0 + ART / 2.0 };
-    Rect::from_center_size(pos2(x, rect.center().y), vec2(ART, ART))
-}
-
-fn pinned(ui: &mut Ui, cx: &mut Cx, narrow: bool, icon: char, name: &str, target: &Route, route: &Route) {
-    let (id, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
-    let open = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    open.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-    let frame = background(ui, rect, id, route == target, open.hovered());
-    widgets::focus_ring(ui, &open, frame, 10);
-    let art = art_rect(rect, narrow);
-    ui.painter().rect_filled(art, 8, MUSIC);
-    paint_icon(ui, art.center(), icon, 21.0, ON_MUSIC);
-    if !narrow {
-        let left = art.right() + 12.0;
-        paint_line(ui, pos2(left, rect.center().y), name, strong(14.5), TEXT, rect.right() - left - 14.0);
-    }
-    let open = if narrow { open.on_hover_text(name) } else { open };
-    if open.clicked() {
-        cx.go(target.clone());
-    }
-}
-
-fn entry(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, card: &Card, narrow: bool, route: &Route) {
-    let target = card_route(card);
-    let open = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    open.widget_info(|| WidgetInfo::labeled(Role::Button, true, &card.name));
-    let frame = background(ui, rect, id, *route == target, open.hovered());
-    widgets::focus_ring(ui, &open, frame, 10);
-    let art = art_rect(rect, narrow);
-    picture(ui, cx, art, card, Size::Small, 8.0);
-    let playing = cx.state.player.context.as_ref() == Some(&card.uri);
-    if !narrow {
-        let left = art.right() + 12.0;
-        let width = rect.right() - left - if playing { 40.0 } else { 14.0 };
-        paint_line(ui, pos2(left, rect.center().y - 9.5), &card.name, strong(14.5), if playing { MUSIC } else { TEXT }, width);
-        let kind = kind_name(card.kind);
-        let detail = if card.detail.is_empty() || card.detail == kind { kind.to_owned() } else { format!("{kind} · {}", card.detail) };
-        paint_line(ui, pos2(left, rect.center().y + 10.5), &detail, body(13.0), SOFT, width);
-        if playing && !cx.state.player.paused {
-            widgets::bars(ui, pos2(rect.right() - 26.0, rect.center().y), MUSIC);
+impl Item {
+    fn name(&self) -> &str {
+        match self {
+            Self::Fixed(Route::Liked) => "Titres likés",
+            Self::Fixed(_) => "Épisodes gardés",
+            Self::Card { card, .. } => &card.name,
+            Self::Folder { name, .. } => name,
         }
-    } else if playing {
-        ui.painter().rect_stroke(art, 8, Stroke::new(2.0, MUSIC), StrokeKind::Outside);
     }
-    if card.kind == Kind::Playlist {
-        drop_tracks(ui, cx, frame, card);
+
+    fn id(&self, base: Id) -> Id {
+        match self {
+            Self::Fixed(route) => base.with(matches!(route, Route::Liked)),
+            Self::Card { card, .. } => base.with(&card.uri),
+            Self::Folder { index, .. } => base.with(("dossier", *index)),
+        }
     }
-    menu(Popup::context_menu(&open), |ui| card_menu(ui, cx, card));
-    let open = if narrow { open.on_hover_text(&card.name) } else { open };
-    if open.double_clicked() {
-        play_card(cx, card);
-    } else if open.clicked() {
-        cx.go(target);
+
+    fn route(&self) -> Option<Route> {
+        match self {
+            Self::Fixed(route) => Some(route.clone()),
+            Self::Card { card, .. } => Some(card_route(card)),
+            Self::Folder { .. } => None,
+        }
     }
+
+    fn detail(&self) -> String {
+        match self {
+            Self::Fixed(_) => "Playlist".to_owned(),
+            Self::Folder { count: 0, .. } => "Dossier vide".to_owned(),
+            Self::Folder { count, .. } => format!("Dossier · {}", crate::format::count(*count, "élément")),
+            Self::Card { card, .. } => {
+                let kind = kind_name(card.kind);
+                if card.detail.is_empty() || card.detail == kind { kind.to_owned() } else { format!("{kind} · {}", card.detail) }
+            }
+        }
+    }
+
+    fn picture(&self, ui: &Ui, cx: &mut Cx, art: Rect, size: Size) {
+        match self {
+            Self::Fixed(Route::Liked) => crate::pages::liked_art(ui, art, 7.0, art.width() * 0.42),
+            Self::Fixed(_) => {
+                ui.painter().rect_filled(art, 7, music());
+                paint_icon(ui, art.center(), icons::CIRCLE_CHECK, art.width() * 0.44, ON_MUSIC);
+            }
+            Self::Card { card, .. } => picture(ui, cx, art, card, size, 7.0),
+            Self::Folder { open, .. } => {
+                ui.painter().rect_filled(art, 7, RAISED);
+                paint_icon(ui, art.center(), if *open { icons::FOLDER_OPEN } else { icons::FOLDER }, art.width() * 0.44, SOFT);
+            }
+        }
+    }
+
+    /// Clic, double clic, menu et dépôt, communs aux trois affichages. Rend vrai quand le contexte joue.
+    fn act(&self, ui: &mut Ui, cx: &mut Cx, open: &Response, frame: Rect) {
+        match self {
+            Self::Card { card, .. } => {
+                if card.kind == Kind::Playlist {
+                    drop_tracks(ui, cx, frame, card);
+                }
+                if open.drag_started() {
+                    DragAndDrop::set_payload(ui.ctx(), Moved(card.uri.clone()));
+                }
+                menu(Popup::context_menu(open), |ui| card_menu(ui, cx, card));
+                if open.double_clicked() {
+                    return play_card(cx, card);
+                }
+            }
+            Self::Folder { index, name, open: opened, .. } => {
+                let index = *index;
+                drop_in_folder(ui, cx, frame, index);
+                menu(Popup::context_menu(open), |ui| folder_menu(ui, cx, index, name));
+                if open.clicked() {
+                    let opened = *opened;
+                    cx.prefer(|preferences| {
+                        if let Some(folder) = preferences.folders.get_mut(index) {
+                            folder.open = !opened;
+                        }
+                    });
+                }
+            }
+            Self::Fixed(_) => {}
+        }
+        if open.clicked()
+            && let Some(route) = self.route()
+        {
+            cx.go(route);
+        }
+    }
+}
+
+/// Élément de la bibliothèque tenu à la souris, pour le ranger dans un dossier.
+struct Moved(String);
+
+fn drop_in_folder(ui: &Ui, cx: &Cx, frame: Rect, index: usize) {
+    if DragAndDrop::payload::<Moved>(ui.ctx()).is_none() || !under_pointer(ui, frame) {
+        return;
+    }
+    ui.painter().rect_stroke(frame, 8, Stroke::new(2.0, music()), StrokeKind::Inside);
+    if ui.input(|input| input.pointer.any_released())
+        && let Some(moved) = DragAndDrop::take_payload::<Moved>(ui.ctx())
+    {
+        cx.prefer(|preferences| put_in_folder(&mut preferences.folders, &moved.0, Some(index)));
+    }
+}
+
+fn folder_menu(ui: &mut Ui, cx: &mut Cx, index: usize, name: &str) {
+    if menu_item(ui, icons::PENCIL, "Renommer", false) {
+        cx.open(Dialog::RenameFolder { old: name.to_owned(), name: name.to_owned() });
+    }
+    // Les éléments retournent dans la liste : rien n'est perdu.
+    if menu_item(ui, icons::TRASH_2, "Supprimer le dossier", false) {
+        cx.prefer(|preferences| {
+            if index < preferences.folders.len() {
+                preferences.folders.remove(index);
+            }
+        });
+    }
+    menu_separator(ui);
+    create_menu(ui, cx);
+}
+
+fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, base: Id, item: &Item, shape: Shape, route: &Route) {
+    let id = item.id(base);
+    let name = item.name();
+    let sense = if matches!(item, Item::Card { .. }) { Sense::click_and_drag() } else { Sense::click() };
+    let open = ui.interact(rect, id, sense).on_hover_cursor(CursorIcon::PointingHand);
+    open.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    let frame = background(ui, rect, id, item.route().as_ref() == Some(route), open.contains_pointer());
+    widgets::focus_ring(ui, &open, frame, 8);
+    let (card, pinned, inside) = match item {
+        Item::Card { card, pinned, inside } => (Some(card), *pinned, *inside),
+        _ => (None, matches!(item, Item::Fixed(_)), false),
+    };
+    let playing = card.is_some_and(|card| cx.state.player.context.as_ref() == Some(&card.uri));
+    let running = playing && !cx.state.player.paused;
+    let ink = if playing { music() } else { TEXT };
+    let y = rect.center().y;
+    let indent = if inside && !shape.narrow { 16.0 } else { 0.0 };
+    let mut left = rect.left() + 14.0 + indent;
+    let mut lit = None;
+    if !shape.compact {
+        let x = if shape.narrow { rect.center().x } else { left + ART / 2.0 };
+        let art = Rect::from_center_size(pos2(x, y), vec2(ART, ART));
+        item.picture(ui, cx, art, Size::Small);
+        if let Some(card) = card.filter(|_| !shape.narrow && open.contains_pointer()) {
+            lit = cover_play(ui, cx, art, id, card, running);
+        } else if shape.narrow && playing {
+            ui.painter().rect_stroke(art, 8, Stroke::new(2.0, music()), StrokeKind::Outside);
+        }
+        left = art.right() + 12.0;
+    } else if matches!(item, Item::Folder { .. }) {
+        paint_icon(ui, pos2(left + 8.0, y), icons::FOLDER, 15.0, SOFT);
+        left += 24.0;
+    }
+    if !shape.narrow {
+        let mut right = rect.right() - 14.0;
+        if running {
+            widgets::bars(ui, pos2(right - 10.0, y), music());
+            right -= 28.0;
+        } else if let Item::Folder { open, .. } = item {
+            paint_icon(ui, pos2(right - 8.0, y), if *open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, 16.0, SOFT);
+            right -= 24.0;
+        }
+        let detail = item.detail();
+        if shape.compact {
+            let used = paint_line(ui, pos2(left, y), name, strong(14.0), ink, (right - left) * 0.78);
+            let rest = left + used + 8.0;
+            if pinned {
+                paint_icon(ui, pos2(rest + 5.0, y), icons::PIN, 12.0, music());
+            } else {
+                paint_line(ui, pos2(rest, y), &detail, body(13.0), SOFT, right - rest);
+            }
+        } else {
+            paint_line(ui, pos2(left, y - 9.5), name, strong(14.5), ink, right - left);
+            let mut below = left;
+            if pinned {
+                paint_icon(ui, pos2(left + 6.0, y + 11.0), icons::PIN, 12.5, music());
+                below += 18.0;
+            }
+            paint_line(ui, pos2(below, y + 10.5), &detail, body(13.0), SOFT, right - below);
+        }
+    }
+    let open = if shape.narrow { open.on_hover_text(name) } else { open };
+    if lit != Some(true) {
+        item.act(ui, cx, &open, frame);
+    }
+}
+
+/// Lecture depuis la pochette survolée. `Some(true)` si le clic a été pris.
+fn cover_play(ui: &Ui, cx: &Cx, art: Rect, id: Id, card: &Card, running: bool) -> Option<bool> {
+    let label = if running { format!("Mettre {} en pause", card.name) } else { format!("Lancer {}", card.name) };
+    let play = ui.interact(art, id.with("lire"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    play.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    let dark = Color32::from_black_alpha(if play.hovered() { 170 } else { 120 });
+    ui.painter().rect_filled(art, if card.kind == Kind::Artist { art.width() / 2.0 } else { 7.0 }, dark);
+    paint_icon(ui, art.center(), if running { icons::PAUSE_FILLED } else { icons::PLAY_FILLED }, 19.0, TEXT);
+    let clicked = play.on_hover_text(label).clicked();
+    if clicked {
+        if running { cx.send(Command::Toggle) } else { play_card(cx, card) }
+    }
+    Some(clicked)
+}
+
+fn grid(ui: &mut Ui, cx: &mut Cx, base: Id, view: &[Item], route: &Route) {
+    const TEXTS: f32 = 44.0;
+    let width = ui.available_width() - 12.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let columns = ((width / 118.0) as usize).max(2);
+    #[allow(clippy::cast_precision_loss)]
+    let cell = (width / columns as f32).floor();
+    widgets::visible_rows(ui, view.len().div_ceil(columns), cell + TEXTS, |ui, line, rect| {
+        for (column, item) in view.iter().skip(line * columns).take(columns).enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let left = rect.left() + 6.0 + cell * column as f32;
+            let tile = Rect::from_min_size(pos2(left, rect.top()), vec2(cell, cell + TEXTS));
+            let id = item.id(base);
+            let sense = if matches!(item, Item::Card { .. }) { Sense::click_and_drag() } else { Sense::click() };
+            let open = ui.interact(tile, id, sense).on_hover_cursor(CursorIcon::PointingHand);
+            open.widget_info(|| WidgetInfo::labeled(Role::Button, true, item.name()));
+            let on = item.route().as_ref() == Some(route);
+            let hover = if on || open.contains_pointer() { 20 } else { 0 };
+            ui.painter().rect_filled(tile, 8, Color32::from_white_alpha(hover));
+            widgets::focus_ring(ui, &open, tile, 8);
+            let art = Rect::from_min_size(tile.min + vec2(8.0, 8.0), vec2(cell - 16.0, cell - 16.0));
+            item.picture(ui, cx, art, Size::Medium);
+            let card = if let Item::Card { card, .. } = item { Some(card) } else { None };
+            let playing = card.is_some_and(|card| cx.state.player.context.as_ref() == Some(&card.uri));
+            let mut taken = false;
+            if let Some(card) = card.filter(|_| open.contains_pointer()) {
+                let running = playing && !cx.state.player.paused;
+                let label = if running { format!("Mettre {} en pause", card.name) } else { format!("Lancer {}", card.name) };
+                let center = art.right_bottom() - vec2(21.0, 21.0);
+                taken = widgets::play_circle(ui, center, 17.0, id.with("lire"), &label, running).clicked();
+                if taken {
+                    if running { cx.send(Command::Toggle) } else { play_card(cx, card) }
+                }
+            }
+            let ink = if playing { music() } else { TEXT };
+            paint_line(ui, pos2(art.left(), art.bottom() + 15.0), item.name(), strong(13.5), ink, art.width());
+            paint_line(ui, pos2(art.left(), art.bottom() + 33.0), &item.detail(), body(12.5), SOFT, art.width());
+            if !taken {
+                item.act(ui, cx, &open, tile);
+            }
+        }
+    });
+}
+
+fn under_pointer(ui: &Ui, frame: Rect) -> bool {
+    ui.input(|input| input.pointer.interact_pos()).is_some_and(|pointer| frame.contains(pointer) && ui.clip_rect().contains(pointer))
 }
 
 /// Lâcher des titres sur une playlist les y ajoute.
 fn drop_tracks(ui: &Ui, cx: &Cx, frame: Rect, card: &Card) {
     let Some(dragged) = DragAndDrop::payload::<Dragged>(ui.ctx()) else { return };
-    let over =
-        ui.input(|input| input.pointer.interact_pos()).is_some_and(|pointer| frame.contains(pointer) && ui.clip_rect().contains(pointer));
-    if !over {
+    if !under_pointer(ui, frame) {
         return;
     }
     ui.painter().rect(frame, 10, Color32::TRANSPARENT, Stroke::new(2.0, PEOPLE), StrokeKind::Inside);
@@ -322,6 +624,47 @@ fn drop_tracks(ui: &Ui, cx: &Cx, frame: Rect, card: &Card) {
             playlist: card.id.clone(),
             playlist_name: card.name.clone(),
             tracks: Arc::clone(&dragged.tracks),
+            twice: false,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(name: &str) -> Card {
+        Card {
+            kind: Kind::Playlist,
+            id: name.to_owned(),
+            uri: format!("spotify:playlist:{name}"),
+            name: name.to_owned(),
+            detail: String::new(),
+            image: None,
+            date: String::new(),
+        }
+    }
+
+    #[test]
+    fn range_les_epingles_puis_les_dossiers() {
+        let uri = |name: &str| format!("spotify:playlist:{name}");
+        let folder = |name: &str, items: &[&str], open| Folder { name: name.into(), items: items.iter().map(|item| uri(item)).collect(), open };
+        let mut made = Made {
+            revisions: [0; 5],
+            recent: 0,
+            filter: None,
+            mine: false,
+            text: String::new(),
+            sort: LibrarySort::Added,
+            pins: vec![uri("d"), uri("a")],
+            folders: vec![folder("Ouvert", &["b"], true), folder("Fermé", &["c"], false)],
+        };
+        let names = |made: &Made| -> Vec<String> {
+            arranged(["a", "b", "c", "d", "e"].map(card).to_vec(), made).iter().map(|item| item.name().to_owned()).collect()
+        };
+        assert_eq!(names(&made), ["Titres likés", "d", "a", "Ouvert", "b", "Fermé", "e"]);
+        // Une recherche oublie les dossiers : rien ne doit y rester caché.
+        made.text = "x".into();
+        assert_eq!(names(&made), ["d", "a", "b", "c", "e"]);
     }
 }

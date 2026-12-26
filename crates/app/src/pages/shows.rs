@@ -14,7 +14,7 @@ use crate::format::{count, long_duration};
 use crate::icons;
 use crate::pictures::Size;
 use crate::side::{about, date, facts};
-use crate::theme::{LINE, MUSIC, QUICK, RAISED, SOFT, TEXT, body, strong};
+use crate::theme::{LINE, music, quick, RAISED, SOFT, TEXT, body, strong};
 use crate::tracks::track_menu;
 use crate::widgets::{self, IconButton, Tone, button, empty, heading, loaded, menu, menu_item, page_title};
 
@@ -128,7 +128,7 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, episode: &Episode, show: Op
     let playing = current && !cx.state.player.paused;
     let frame = rect.shrink2(vec2(0.0, 3.0));
     let area = ui.interact(frame, id, Sense::CLICK);
-    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), area.contains_pointer(), QUICK);
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), area.contains_pointer(), quick());
     if hover > 0.0 {
         ui.painter().rect_filled(frame, 12, RAISED.gamma_multiply(0.75 * hover));
     }
@@ -147,7 +147,7 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, episode: &Episode, show: Op
 
     let left = art.right() + 18.0;
     let width = frame.right() - left - 52.0;
-    widgets::paint_line(ui, pos2(left, frame.top() + 18.0), &track.name, strong(15.0), if current { MUSIC } else { TEXT }, width);
+    widgets::paint_line(ui, pos2(left, frame.top() + 18.0), &track.name, strong(15.0), if current { music() } else { TEXT }, width);
     let words = widgets::rows(ui, &episode.about, body(13.0), SOFT, width, 2);
     ui.painter().galley(pos2(left, frame.top() + 31.0), words, SOFT);
 
@@ -169,9 +169,9 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, episode: &Episode, show: Op
         let bar = Rect::from_center_size(pos2(left + used + 66.0, y), vec2(100.0, 4.0));
         ui.painter().rect_filled(bar, 2, LINE);
         let share = (here.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0);
-        ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * share), 2, MUSIC);
+        ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * share), 2, music());
     } else if episode.finished {
-        ui.painter().text(pos2(left + used + 14.0, y), Align2::CENTER_CENTER, icons::CIRCLE_CHECK, crate::theme::icon(14.0), MUSIC);
+        ui.painter().text(pos2(left + used + 14.0, y), Align2::CENTER_CENTER, icons::CIRCLE_CHECK, crate::theme::icon(14.0), music());
     }
     ui.set_opacity(1.0);
 

@@ -28,6 +28,8 @@ pub struct State {
     pub library: u64,
     /// Dernière playlist créée vide : l'interface l'ouvre.
     pub created: Option<Card>,
+    /// Dernier ajout retenu parce que des titres y étaient déjà.
+    pub duplicates: Option<Arc<Duplicates>>,
     /// Augmente quand le contenu d'une playlist n'est plus celui qui est affiché.
     pub contents: u64,
     /// Augmente quand des titres rejoignent la file.
@@ -42,6 +44,16 @@ pub struct State {
     pub listened: u64,
     /// Playlists, albums et artistes lancés, le dernier d'abord.
     pub recent: Arc<Vec<String>>,
+}
+
+/// Des titres déjà présents dans la playlist où on les ajoute.
+#[derive(Debug, Clone)]
+pub struct Duplicates {
+    pub playlist: String,
+    pub playlist_name: String,
+    pub tracks: Arc<[Track]>,
+    /// Ceux qui n'y sont pas encore.
+    pub new: Arc<[Track]>,
 }
 
 #[derive(Debug, Clone, Default)]

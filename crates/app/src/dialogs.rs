@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Id, Modal, Rect, RichText, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use unisson_core::model::{Card, Playlist, PlaylistEdit, Track};
-use unisson_core::{ChatAsk, ChatRequest, ChatTarget, Command, Remote, SpotifyChats, SpotifyFriends};
+use unisson_core::{ChatAsk, ChatRequest, ChatTarget, Command, Credit, Duplicates, Folder, Remote, SpotifyChats, SpotifyFriends};
 use unisson_protocol::{ClientMessage, Profile};
 
 use crate::cover::CoverPicker;
 use crate::cx::Cx;
+use crate::palette::Palette;
 use crate::pictures::Size;
 use crate::theme::{LINE, RAISED, SOFT, TEXT, body, strong, title};
 use crate::widgets::{self, Tone, button, button_enabled, checkbox, loaded, paint_line, text_field};
@@ -24,6 +25,19 @@ pub enum Dialog {
         playlists: Remote<Vec<Card>>,
     },
     NewPlaylist(String),
+    /// Dossier de la bibliothèque, avec l'élément à y ranger tout de suite.
+    NewFolder {
+        name: String,
+        item: Option<String>,
+    },
+    RenameFolder {
+        old: String,
+        name: String,
+    },
+    /// Des titres sont déjà dans la playlist où on les ajoute.
+    Duplicates(Arc<Duplicates>),
+    Credits(Track, Remote<Vec<Credit>>),
+    Palette(Palette),
     EditPlaylist(Box<Editing>),
     Shortcuts,
     PickFriend(Purpose),
@@ -72,6 +86,23 @@ impl Dialog {
         Self::PickPlaylist { tracks, name: String::new(), playlists: cx.core.fetch(|api| async move { api.editable_playlists().await }) }
     }
 
+    pub fn palette() -> Self {
+        Self::Palette(Palette::default())
+    }
+
+    pub fn credits(cx: &Cx, track: &Track) -> Self {
+        let wanted = track.clone();
+        Self::Credits(track.clone(), cx.core.discover(|discover| async move { discover.credits(&wanted).await }))
+    }
+
+    fn width(&self) -> f32 {
+        match self {
+            Self::Palette(_) => 560.0,
+            Self::Shortcuts => 720.0,
+            _ => WIDTH,
+        }
+    }
+
     pub fn edit_playlist(playlist: &Playlist) -> Self {
         Self::EditPlaylist(Box::new(Editing {
             name: playlist.card.name.clone(),
@@ -97,6 +128,11 @@ impl Dialog {
             Self::AddFriend(_) => "Ajouter un ami",
             Self::PickPlaylist { .. } => "Ajouter à une playlist",
             Self::NewPlaylist(_) => "Nouvelle playlist",
+            Self::NewFolder { .. } => "Nouveau dossier",
+            Self::RenameFolder { .. } => "Renommer le dossier",
+            Self::Duplicates(_) => "Déjà dans la playlist",
+            Self::Credits(..) => "Crédits",
+            Self::Palette(_) => "Aller à",
             Self::EditPlaylist(_) => "Modifier la playlist",
             Self::Shortcuts => "Raccourcis clavier",
             Self::SendOnSpotify(_) => "Envoyer sur Spotify",
@@ -111,7 +147,7 @@ impl Dialog {
         let frame = egui::Frame::window(&ctx.global_style()).inner_margin(24);
         let modal = Modal::new(Id::unique("boite")).frame(frame).backdrop_color(egui::Color32::from_black_alpha(140));
         let response = modal.show(ctx, |ui| {
-            ui.set_width(WIDTH);
+            ui.set_width(self.width().min(ctx.content_rect().width() - 80.0));
             ui.label(RichText::new(self.title()).font(title(20.0)));
             ui.add_space(4.0);
             self.content(ui, cx)
@@ -151,6 +187,41 @@ impl Dialog {
                 });
                 done
             }
+            Self::NewFolder { name, item } => {
+                let made = folder_form(ui, name, "Créer");
+                if made {
+                    let (name, item) = (name.trim().to_owned(), item.clone());
+                    cx.prefer(|preferences| {
+                        preferences.folders.push(Folder { name, items: Vec::new(), open: true });
+                        if let Some(uri) = &item {
+                            let last = preferences.folders.len() - 1;
+                            crate::cards::put_in_folder(&mut preferences.folders, uri, Some(last));
+                        }
+                    });
+                }
+                made
+            }
+            Self::RenameFolder { old, name } => {
+                let made = folder_form(ui, name, "Renommer");
+                if made {
+                    cx.prefer(|preferences| {
+                        if let Some(folder) = preferences.folders.iter_mut().find(|folder| folder.name == *old) {
+                            name.trim().clone_into(&mut folder.name);
+                        }
+                    });
+                }
+                made
+            }
+            Self::Duplicates(found) => duplicates(ui, cx, found),
+            Self::Credits(track, credits) => {
+                let retry = credit_list(ui, cx, track, credits);
+                if retry {
+                    *self = Self::credits(cx, &track.clone());
+                }
+                ui.add_space(8.0);
+                button(ui, "Fermer", Tone::Quiet).clicked()
+            }
+            Self::Palette(palette) => palette.ui(ui, cx),
             Self::EditPlaylist(editing) => editing.ui(ui, cx),
             Self::Shortcuts => {
                 shortcuts(ui);
@@ -180,6 +251,7 @@ impl Dialog {
                             playlist: playlist.id.clone(),
                             playlist_name: playlist.name.clone(),
                             tracks: Arc::clone(tracks),
+                            twice: false,
                         });
                         done = true;
                     }
@@ -313,8 +385,76 @@ impl Editing {
     }
 }
 
+fn folder_form(ui: &mut Ui, name: &mut String, action: &str) -> bool {
+    widgets::bar(ui, |ui| {
+        let (field, entered) = text_field(ui, name, "Nom du dossier", "Nom du dossier", 260.0);
+        if name.is_empty() && !field.has_focus() {
+            field.request_focus();
+        }
+        let ready = !name.trim().is_empty();
+        (button_enabled(ui, action, Tone::Main, ready).clicked() || entered) && ready
+    })
+}
+
+fn duplicates(ui: &mut Ui, cx: &Cx, found: &Duplicates) -> bool {
+    let known = found.tracks.len() - found.new.len();
+    let text = match (&*found.tracks, known) {
+        ([track], _) if !track.name.is_empty() => format!("« {} » est déjà dans « {} ».", track.name, found.playlist_name),
+        ([_], _) => format!("Ce titre est déjà dans « {} ».", found.playlist_name),
+        (_, 1) => format!("Un de ces titres est déjà dans « {} ».", found.playlist_name),
+        _ => format!("{known} de ces titres sont déjà dans « {} ».", found.playlist_name),
+    };
+    ui.add(egui::Label::new(widgets::prose(&text).color(SOFT)).wrap());
+    ui.add_space(12.0);
+    let add = |tracks: &Arc<[Track]>| {
+        cx.send(Command::AddToPlaylist {
+            playlist: found.playlist.clone(),
+            playlist_name: found.playlist_name.clone(),
+            tracks: Arc::clone(tracks),
+            twice: true,
+        });
+    };
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        let mut done = button(ui, "Annuler", Tone::Quiet).clicked();
+        if !found.new.is_empty() && button(ui, "Seulement les nouveaux", Tone::Main).clicked() {
+            add(&found.new);
+            done = true;
+        }
+        if button(ui, "Ajouter quand même", Tone::Quiet).clicked() {
+            add(&found.tracks);
+            done = true;
+        }
+        done
+    })
+    .inner
+}
+
+/// Vrai si l'utilisateur demande à réessayer.
+fn credit_list(ui: &mut Ui, cx: &mut Cx, track: &Track, credits: &Remote<Vec<Credit>>) -> bool {
+    ui.add(egui::Label::new(RichText::new(&track.name).font(strong(15.0))).wrap());
+    ui.add_space(6.0);
+    let mut inside = |ui: &mut Ui, role: &str, people: &[unisson_core::model::Named]| {
+        ui.label(RichText::new(role).font(body(13.0)).color(SOFT));
+        let (id, line) = ui.allocate_space(vec2(ui.available_width(), 20.0));
+        let names: Vec<_> = people.iter().map(|one| (one.name.as_str(), one.id.clone().map(crate::pages::Route::Artist))).collect();
+        widgets::links(ui, cx, line.left_center(), line.width(), 14.5, id.with(role), &names);
+        ui.add_space(4.0);
+    };
+    loaded(ui, credits, |ui, credits| {
+        ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
+            if credits.is_empty() {
+                inside(ui, "Interprété par", &track.artists);
+                widgets::hint(ui, "Personne n'a encore renseigné les autres crédits de ce titre.");
+            }
+            for credit in credits {
+                inside(ui, &credit.role, &credit.people);
+            }
+        });
+    })
+}
+
 fn shortcuts(ui: &mut Ui) {
-    const KEYS: [(&str, &str); 17] = [
+    const PLAY: [(&str, &str); 12] = [
         ("Espace", "Lecture ou pause"),
         ("Ctrl + droite", "Titre suivant"),
         ("Ctrl + gauche", "Titre précédent"),
@@ -324,22 +464,69 @@ fn shortcuts(ui: &mut Ui) {
         ("Ctrl + S", "Lecture aléatoire"),
         ("Ctrl + R", "Répéter"),
         ("Alt + Maj + B", "Liker le titre en cours"),
-        ("Ctrl + K", "Rechercher"),
-        ("Alt + gauche ou droite", "Page précédente ou suivante"),
         ("Alt + Maj + Q", "File d'attente"),
-        ("Ctrl + N", "Nouvelle playlist"),
-        ("Ctrl + clic, Maj + clic", "Choisir plusieurs titres"),
-        ("Suppr", "Retirer de la playlist"),
-        ("Ctrl + M", "Mini-lecteur"),
-        ("F11", "Plein écran"),
+        ("Alt + Maj + R", "Lecture en cours"),
+        ("Ctrl + M, F11", "Mini-lecteur, plein écran"),
     ];
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for (keys, action) in KEYS {
-            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 21.0));
-            paint_line(ui, rect.left_center(), keys, strong(13.5), TEXT, 170.0);
-            paint_line(ui, pos2(rect.left() + 180.0, rect.center().y), action, body(13.5), SOFT, rect.width() - 180.0);
+    const LISTS: [(&str, &str); 8] = [
+        ("Ctrl + F", "Filtrer la liste"),
+        ("Ctrl + A", "Tout choisir"),
+        ("Ctrl + clic, Maj + clic", "Choisir plusieurs titres"),
+        ("Ctrl + C", "Copier les liens des titres"),
+        ("Ctrl + X", "Couper d'une playlist"),
+        ("Ctrl + V", "Coller dans une playlist"),
+        ("Suppr", "Retirer de la playlist"),
+        ("Entrée", "Lire le titre choisi"),
+    ];
+    const GO: [(&str, &str); 20] = [
+        ("Ctrl + K", "Aller à une page ou une action"),
+        ("Ctrl + L", "Rechercher"),
+        ("Alt + gauche ou droite", "Page précédente ou suivante"),
+        ("Alt + Maj + H", "Accueil"),
+        ("Alt + Maj + 0", "Bibliothèque"),
+        ("Alt + Maj + 1", "Playlists"),
+        ("Alt + Maj + 2", "Podcasts"),
+        ("Alt + Maj + 3", "Artistes"),
+        ("Alt + Maj + 4", "Albums"),
+        ("Alt + Maj + S", "Titres likés"),
+        ("Alt + Maj + M", "Conçu pour toi"),
+        ("Alt + Maj + N", "Nouveautés"),
+        ("Alt + Maj + C", "Tendances"),
+        ("Ctrl + Maj + A", "Artiste du titre en cours"),
+        ("Ctrl + Maj + B", "Album du titre en cours"),
+        ("Ctrl + B", "Réduire la bibliothèque"),
+        ("Ctrl + N", "Nouvelle playlist"),
+        ("Ctrl + plus ou moins", "Agrandir ou réduire l'interface"),
+        ("Ctrl + ,", "Réglages"),
+        ("Alt + Maj + F6", "Se déconnecter"),
+    ];
+    let half = (ui.available_width() - 24.0) / 2.0;
+    let table = |ui: &mut Ui, name: &str, keys: &[(&str, &str)]| {
+        ui.add_space(8.0);
+        ui.label(RichText::new(name).font(strong(14.5)));
+        for (keys, action) in keys {
+            let (_, rect) = ui.allocate_space(vec2(half, 22.0));
+            paint_line(ui, rect.left_center(), action, body(13.5), SOFT, half * 0.56);
+            let words = widgets::line(ui, keys, strong(12.5), TEXT, half * 0.46);
+            let cap = Rect::from_min_max(pos2(rect.right() - words.size().x - 14.0, rect.top() + 1.0), pos2(rect.right(), rect.bottom() - 1.0));
+            ui.painter().rect_filled(cap, 5, RAISED);
+            ui.painter().galley(cap.center() - words.size() / 2.0, words, TEXT);
         }
+    };
+    let height = (ui.ctx().content_rect().height() - 220.0).max(200.0);
+    ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(24.0, 3.0);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(half);
+                table(ui, "Lecture", &PLAY);
+                table(ui, "Listes de titres", &LISTS);
+            });
+            ui.vertical(|ui| {
+                ui.set_width(half);
+                table(ui, "Navigation", &GO);
+            });
+        });
     });
 }
 

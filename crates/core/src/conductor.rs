@@ -17,10 +17,10 @@ use crate::plan::Plan;
 use crate::player::{PageEvent, PageOrder, Status as PlayerStatus, loudness};
 use crate::settings::{self, Last, Preferences, Settings};
 use crate::social::{Link, Status, now_ms};
-use crate::spotify::model::{Card, Device, Named, Playback, PlaylistEdit, Track};
+use crate::spotify::model::{Card, Device, Kind, Named, Playback, PlaylistEdit, Track};
 use crate::spotify::{Api, Auth, Control, Error, Play, RepeatMode};
 use crate::spotify_jam::{Ask, SpotifyJam, Step};
-use crate::state::{Conversation, Devices, Notice, Sleep, Social, State, shareable};
+use crate::state::{Conversation, Devices, Duplicates, Notice, Sleep, Social, State, shareable};
 use crate::texts::{self, Failure, HOST_ONLY, OFFLINE};
 
 const NOTICE_LIFE: Duration = Duration::from_millis(4500);
@@ -107,6 +107,11 @@ pub enum Command {
     EnqueueAll(Arc<[Track]>),
     /// Juste après le titre en cours.
     PlayNext(Arc<[Track]>),
+    /// Une playlist ou un album entier, après la file ou devant elle.
+    EnqueueCard {
+        card: Card,
+        first: bool,
+    },
     /// Joue un titre de la file maintenant.
     JumpTo(u64),
     Unqueue(u64),
@@ -146,6 +151,8 @@ pub enum Command {
         playlist: String,
         playlist_name: String,
         tracks: Arc<[Track]>,
+        /// Même ceux qui y sont déjà. Sinon l'utilisateur est prévenu d'abord.
+        twice: bool,
     },
     CreatePlaylist {
         name: String,
@@ -258,6 +265,12 @@ pub enum Input {
         seed: RadioSeed,
         tracks: Vec<Track>,
     },
+    /// Titres d'une playlist ou d'un album, pour la file.
+    ForQueue {
+        tracks: Vec<Track>,
+        first: bool,
+    },
+    Duplicates(Duplicates),
     /// Suite automatique trouvée pour ce titre.
     Following {
         uri: String,
@@ -338,7 +351,8 @@ fn preview(body: &MessageBody) -> String {
 
 fn added(tracks: &[Track]) -> String {
     match tracks {
-        [track] => format!("« {} » ajouté", track.name),
+        [track] if !track.name.is_empty() => format!("« {} » ajouté", track.name),
+        [_] => "Titre ajouté".to_owned(),
         _ => format!("{} titres ajoutés", tracks.len()),
     }
 }
@@ -350,6 +364,20 @@ fn steps(from: &[usize], before: usize) -> Vec<(usize, usize)> {
     let down = from[..split].iter().rev().enumerate().map(|(done, position)| (*position, before - done));
     let up = from[split..].iter().enumerate().map(|(done, position)| (*position, before + done));
     down.chain(up).filter(|(from, before)| from != before && from + 1 != *before).collect()
+}
+
+/// Adresses déjà dans une playlist. Une très longue n'est vérifiée qu'au début : le reste coûterait trop de requêtes.
+async fn known_in(api: &Api, playlist: &str) -> HashSet<String> {
+    const PAGES: usize = 6;
+    let mut known = HashSet::new();
+    let mut next = Some(0);
+    for _ in 0..PAGES {
+        let Some(offset) = next else { break };
+        let Ok(page) = api.playlist_tracks(playlist, offset).await else { break };
+        known.extend(page.items.into_iter().map(|track| track.uri));
+        next = page.next;
+    }
+    known
 }
 
 impl Conductor {
@@ -689,6 +717,10 @@ impl Conductor {
             }
             Input::Skip => self.order(PageOrder::Next),
             Input::Radio { seed, tracks } => self.start_radio(seed, tracks),
+            Input::ForQueue { tracks, first } => {
+                if first { self.play_next(tracks.into()) } else { self.enqueue_all(tracks.into()) }
+            }
+            Input::Duplicates(duplicates) => self.state.duplicates = Some(Arc::new(duplicates)),
             Input::Following { uri, tracks, now } => self.following_found(&uri, tracks, now),
         }
     }
@@ -1387,6 +1419,18 @@ impl Conductor {
             Command::Enqueue(track) => self.enqueue(track),
             Command::EnqueueAll(tracks) => self.enqueue_all(tracks),
             Command::PlayNext(tracks) => self.play_next(tracks),
+            Command::EnqueueCard { card, first } => {
+                let api = Arc::clone(&self.api);
+                self.spawn(async move {
+                    let tracks = match card.kind {
+                        Kind::Album => api.album(&card.id).await?.tracks,
+                        Kind::Playlist => api.playlist_tracks(&card.id, 0).await?.items,
+                        Kind::Artist => api.popular(&card.id, &card.name).await?,
+                        Kind::Show | Kind::Book => return Err(Error::NotFound),
+                    };
+                    Ok(Some(Input::ForQueue { tracks, first }))
+                });
+            }
             Command::JumpTo(id) => self.jump_to(id),
             Command::Unqueue(id) => self.plan.remove(id),
             Command::MoveInQueue { id, before } => self.plan.move_before(id, before),
@@ -1472,9 +1516,16 @@ impl Conductor {
                     Ok(Some(Input::Library(Some(format!("{} titres {verb} tes titres likés.", uris.len())))))
                 });
             }
-            Command::AddToPlaylist { playlist, playlist_name, tracks } => {
+            Command::AddToPlaylist { playlist, playlist_name, tracks, twice } => {
                 let api = Arc::clone(&self.api);
                 self.spawn(async move {
+                    if !twice {
+                        let known = known_in(&api, &playlist).await;
+                        let new: Vec<Track> = tracks.iter().filter(|track| !known.contains(&track.uri)).cloned().collect();
+                        if new.len() < tracks.len() {
+                            return Ok(Some(Input::Duplicates(Duplicates { playlist, playlist_name, tracks, new: new.into() })));
+                        }
+                    }
                     let uris: Vec<_> = tracks.iter().map(|track| track.uri.clone()).collect();
                     api.add_to_playlist(&playlist, &uris).await?;
                     Ok(Some(Input::Contents(Some(format!("{} à « {playlist_name} ».", added(&tracks))))))

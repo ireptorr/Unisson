@@ -1,8 +1,10 @@
 //! La bibliothèque, chargée en entier une fois : la colonne de gauche, l'accueil et la page
 //! Bibliothèque s'en servent sans rien redemander.
 
-use unisson_core::Core;
-use unisson_core::model::{Card, Kind};
+use std::sync::Arc;
+
+use unisson_core::model::{Card, Kind, Me};
+use unisson_core::{Core, Remote};
 
 use crate::pages::Chunks;
 
@@ -12,6 +14,8 @@ pub struct Shelf {
     pub artists: Chunks<Card>,
     pub shows: Chunks<Card>,
     pub books: Chunks<Card>,
+    /// Le compte connecté.
+    account: Option<Remote<Me>>,
     seen: u64,
 }
 
@@ -23,6 +27,7 @@ impl Shelf {
             artists: Chunks::everything(),
             shows: Chunks::everything(),
             books: Chunks::everything(),
+            account: None,
             seen: library,
         }
     }
@@ -51,11 +56,16 @@ impl Shelf {
                 list.reload();
             }
         }
+        self.account.get_or_insert_with(|| core.fetch(|api| async move { api.profile().await }));
         self.playlists.poll(|at| core.fetch(move |api| async move { api.playlists(at).await }));
         self.albums.poll(|at| core.fetch(move |api| async move { api.albums(at).await }));
         self.artists.poll(|_| core.fetch(|api| async move { api.artists().await }));
         self.shows.poll(|at| core.fetch(move |api| async move { api.shows(at).await }));
         self.books.poll(|at| core.fetch(move |api| async move { api.books(at).await }));
+    }
+
+    pub fn me(&self) -> Option<Arc<Me>> {
+        self.account.as_ref()?.get()?.ok()
     }
 
     pub fn find(&self, uri: &str) -> Option<&Card> {

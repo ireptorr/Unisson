@@ -6,7 +6,7 @@ use unisson_core::{Command, Line, Remote, Wanted};
 
 use crate::cx::Cx;
 use crate::icons;
-use crate::theme::{MUSIC, SOFT, TEXT, icon, mix, title};
+use crate::theme::{music, SOFT, TEXT, icon, mix, title};
 use crate::widgets::{empty, loaded, rows};
 
 /// Une ligne s'allume un peu avant d'être chantée, le temps de la lire.
@@ -91,7 +91,7 @@ fn show(ui: &mut Ui, cx: &Cx, lines: &[Line], followed: &mut Option<usize>, scro
                 let lit = ui.ctx().animate_bool_with_time(response.id.with("chantee"), active == Some(index), 0.25);
                 let hover = ui.ctx().animate_bool_with_time(response.id.with("survol"), response.hovered() && timed, 0.12);
                 let rest = if active.is_some_and(|active| index < active) { SOFT.gamma_multiply(0.55) } else { SOFT.gamma_multiply(0.85) };
-                let color = if timed { mix(mix(rest, TEXT, hover * 0.7), MUSIC, lit) } else { TEXT };
+                let color = if timed { mix(mix(rest, TEXT, hover * 0.7), music(), lit) } else { TEXT };
                 ui.painter().galley_with_override_text_color(rect.left_center() - vec2(0.0, galley.size().y / 2.0), galley, color);
                 if active == Some(index) && *followed != active && now - *scrolled_at > HANDS_OFF {
                     // La première fois, on arrive directement à la bonne ligne.

@@ -7,6 +7,8 @@ use unisson_core::{ChatTarget, Command, Core, Preferences, State};
 use unisson_protocol::ClientMessage;
 
 use crate::dialogs::Dialog;
+use crate::hearts::Hearts;
+use crate::look::Look;
 use crate::pages::Route;
 use crate::pictures::Pictures;
 use crate::shelf::Shelf;
@@ -49,8 +51,10 @@ pub struct Cx<'a> {
     pub state: Arc<State>,
     pub pictures: &'a mut Pictures,
     pub shelf: &'a Shelf,
+    pub hearts: &'a Hearts,
     /// Panneau de droite ouvert.
     pub side: Option<Side>,
+    pub look: Look,
     pub asks: Vec<Ask>,
 }
 
@@ -63,6 +67,7 @@ pub struct Dragged {
 
 impl Cx<'_> {
     pub fn send(&self, command: Command) {
+        self.hearts.learn(&command);
         self.core.send(command);
     }
 

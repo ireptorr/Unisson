@@ -152,7 +152,7 @@ fn rows(ui: &mut Ui, cx: &mut Cx, salt: &str, tracks: &[Track]) {
     let id = ui.scope_id().with(salt);
     widgets::visible_rows(ui, tracks.len(), ROW, |ui, index, rect| {
         let track = &tracks[index];
-        if row(ui, cx, rect, id.with(index), &Row { track, number: None, note: None, entry: None }) {
+        if row(ui, cx, rect, id.with(index), &Row { track, number: None, note: None, entry: None, place: index }) {
             // Sauter dans la file la rejoue à partir d'ici : l'API ne sait pas y avancer.
             cx.send(Command::Play { tracks: tracks.into(), start: index, context: None });
         }

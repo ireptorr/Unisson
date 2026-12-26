@@ -142,8 +142,10 @@ fn decouvre_avec_ou_sans_la_connexion_des_jams() {
     assert_eq!((more.source, more.listeners, more.popular[1].1), ("Spotify", Some(1_284_933), 24_100_688));
     let mix = home[0].cards[0].uri.clone();
     assert_eq!(ready(&lea.core.discover(|discover| async move { discover.contents(&mix).await })).len(), 30);
+    lea.core.send(Command::Play { tracks, start: 3, context: None });
+    hears(&lea, 3);
     lea.core.send(Command::Radio(seed));
-    lea.wait("radio de Spotify", |state| state.station.is_some());
+    hears(&lea, 0);
     lea.core.send(Command::Next);
     hears(&lea, 20);
 

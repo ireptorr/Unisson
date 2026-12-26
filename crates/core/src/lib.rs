@@ -67,7 +67,7 @@ pub use crate::spotify_jam::{
     Friends as SpotifyFriends, Member, OpenChat, Request as ChatRequest, Room, SpotifyFriend, SpotifyJam, SpotifyProfile,
     Step as SpotifyJamStep, chat_preview,
 };
-pub use crate::state::{Conversation, Devices, Notice, Session, Sleep, Social, State, Thread, from_shared, shareable};
+pub use crate::state::{Conversation, Devices, Duplicates, Notice, Session, Sleep, Social, State, Thread, from_shared, shareable};
 pub use crate::texts::Failure;
 use crate::update::Updater;
 pub use crate::update::{AFTER_UPDATE, Update, Updates};

@@ -10,7 +10,7 @@ use crate::format::duration;
 use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
-use crate::theme::{MUSIC, ON_MUSIC, PANEL, PEOPLE, QUICK, SOFT, TEXT, body, mix, strong};
+use crate::theme::{music, ON_MUSIC, PANEL, PEOPLE, quick, SOFT, TEXT, body, mix, strong};
 use crate::widgets::{self, IconButton, Slider, menu, menu_item};
 
 const CREW: usize = 5;
@@ -164,7 +164,7 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
     let spot = |x: f32| pos2(center.x + x, center.y);
 
     if IconButton::new(icons::SHUFFLE, "Lecture aléatoire")
-        .lit(state.player.shuffle, MUSIC)
+        .lit(state.player.shuffle, music())
         .enabled(free)
         .show(ui, spot(-far), id.with("aleatoire"))
         .clicked()
@@ -195,7 +195,7 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
         RepeatMode::Context => (icons::REPEAT, "Répéter le titre"),
         RepeatMode::Track => (icons::REPEAT_1, "Ne plus répéter"),
     };
-    if IconButton::new(icon, label).lit(repeat != RepeatMode::Off, MUSIC).enabled(free).show(ui, spot(far), id.with("repeter")).clicked() {
+    if IconButton::new(icon, label).lit(repeat != RepeatMode::Off, music()).enabled(free).show(ui, spot(far), id.with("repeter")).clicked() {
         cx.send(Command::Repeat);
     }
 
@@ -205,10 +205,10 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
     let rect = Rect::from_center_size(center, vec2(2.0 * size, 2.0 * size));
     let response = ui.interact(rect, id.with("lecture"), if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
-    let hover = ui.ctx().animate_bool_with_time(id.with("lecture-survol"), response.hovered() && enabled, QUICK);
+    let hover = ui.ctx().animate_bool_with_time(id.with("lecture-survol"), response.hovered() && enabled, quick());
     let press = if response.is_pointer_button_down_on() { 0.94 } else { 1.0 };
     let fade = if enabled { 1.0 } else { 0.45 };
-    ui.painter().circle_filled(center, (size + hover) * press, mix(MUSIC, Color32::WHITE, 0.25 * hover).gamma_multiply(fade));
+    ui.painter().circle_filled(center, (size + hover) * press, mix(music(), Color32::WHITE, 0.25 * hover).gamma_multiply(fade));
     if state.player.starting {
         #[allow(clippy::cast_possible_truncation)]
         let turn = (ui.input(|input| input.time) * 5.0 % std::f64::consts::TAU) as f32;
@@ -240,7 +240,7 @@ pub fn sleep_button(ui: &Ui, cx: &mut Cx, center: Pos2, id: egui::Id) {
             format!("Pause dans {}", duration(at.saturating_duration_since(Instant::now())))
         }
     };
-    let button = IconButton::new(icons::TIMER, &label).lit(cx.state.sleep.is_some(), MUSIC).show(ui, center, id);
+    let button = IconButton::new(icons::TIMER, &label).lit(cx.state.sleep.is_some(), music()).show(ui, center, id);
     menu(Popup::menu(&button), |ui| {
         for minutes in [5, 15, 30, 45, 60, 120] {
             let text = if minutes < 60 { format!("{minutes} minutes") } else { format!("{} h", minutes / 60) };
@@ -267,7 +267,7 @@ pub fn heart(ui: &Ui, cx: &Cx, center: Pos2, id: egui::Id) {
         (true, true) => (icons::CIRCLE_CHECK, "Retirer des épisodes gardés"),
         (true, false) => (icons::PLUS, "Garder l'épisode"),
     };
-    if IconButton::new(icon, label).lit(saved, MUSIC).show(ui, center, id).clicked() {
+    if IconButton::new(icon, label).lit(saved, music()).show(ui, center, id).clicked() {
         cx.send(Command::Save { uri: track.uri.clone(), name: track.name.clone(), saved: !saved });
     }
 }
@@ -287,8 +287,12 @@ impl Tint {
         let wanted = image
             .and_then(|url| cx.pictures.get(ui.ctx(), cx.core, &url, Size::Large))
             .map_or(behind, |shown| mix(behind, shown.tone, amount));
+        self.toward(ui, wanted)
+    }
+
+    pub fn toward(&mut self, ui: &Ui, wanted: Color32) -> Color32 {
         if self.0 != wanted {
-            let step = (ui.input(|input| input.stable_dt) * 5.0).min(1.0);
+            let step = if crate::theme::calm() { 1.0 } else { (ui.input(|input| input.stable_dt) * 5.0).min(1.0) };
             let next = mix(self.0, wanted, step);
             // Les entiers finissent par ne plus bouger : on termine d'un coup.
             self.0 = if next == self.0 { wanted } else { next };

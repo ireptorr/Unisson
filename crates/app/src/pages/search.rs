@@ -10,7 +10,7 @@ use crate::cx::{Ask, Cx};
 use crate::icons;
 use crate::pictures::Size;
 use crate::sidebar::kind_name;
-use crate::theme::{LINE, MUSIC, QUICK, RAISED, SOFT, TEXT, body, mix, strong, title};
+use crate::theme::{LINE, music, quick, RAISED, SOFT, TEXT, body, mix, title};
 use crate::tracks::{List, Origin, list};
 use crate::widgets::{self, IconButton, chip, empty, heading, heading_more, loaded, menu_item, paint_line};
 
@@ -29,30 +29,6 @@ const TABS: [(Tab, &str); 8] = [
     (Tab::Cards(Kind::Show), "Podcasts"),
     (Tab::Episodes, "Épisodes"),
     (Tab::Cards(Kind::Book), "Livres audio"),
-];
-
-/// Spotify ne donne plus ses pages de genres, mais sa recherche sait encore les filtrer.
-const GENRES: [(&str, &str); 20] = [
-    ("Pop", "pop"),
-    ("Hip-hop", "hip hop"),
-    ("Rap français", "french hip hop"),
-    ("Pop française", "french pop"),
-    ("Rock", "rock"),
-    ("Électro", "electronic"),
-    ("House", "house"),
-    ("Techno", "techno"),
-    ("R&B", "r&b"),
-    ("Soul", "soul"),
-    ("Jazz", "jazz"),
-    ("Classique", "classical"),
-    ("Metal", "metal"),
-    ("Indé", "indie"),
-    ("Reggae", "reggae"),
-    ("Afrobeats", "afrobeats"),
-    ("Latino", "latin"),
-    ("K-pop", "k-pop"),
-    ("Funk", "funk"),
-    ("Ambient", "ambient"),
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -211,6 +187,7 @@ impl Search {
                         origin: Origin::Elsewhere,
                         sortable: false,
                         revision,
+                        notes: None,
                     };
                     list.show(ui, cx);
                     end(ui, text, chunks, &load);
@@ -356,7 +333,7 @@ fn best_card(ui: &mut Ui, cx: &mut Cx, card: &Card) {
     let rect = space.with_max_x(space.right().min(space.left() + 460.0));
     let open = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     open.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Ouvrir {}", card.name)));
-    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), open.contains_pointer(), QUICK);
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), open.contains_pointer(), quick());
     ui.painter().rect_filled(rect, 16, mix(RAISED.gamma_multiply(0.8), LINE, hover));
     widgets::focus_ring(ui, &open, rect, 16);
     let art = Rect::from_center_size(pos2(rect.left() + 66.0, rect.center().y), vec2(100.0, 100.0));
@@ -368,7 +345,7 @@ fn best_card(ui: &mut Ui, cx: &mut Cx, card: &Card) {
     let play = pos2(rect.right() - 36.0, rect.center().y);
     if IconButton::new(icons::PLAY_FILLED, &format!("Lancer {}", card.name))
         .size(24.0)
-        .lit(true, MUSIC)
+        .lit(true, music())
         .show(ui, play, id.with("lire"))
         .clicked()
     {
@@ -396,29 +373,8 @@ fn explore(ui: &mut Ui, cx: &mut Cx) {
         });
     }
     heading(ui, "Explorer par genre");
-    ui.add_space(4.0);
-    const GAP: f32 = 12.0;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let columns = ((ui.available_width() / 190.0) as usize).max(2);
-    #[allow(clippy::cast_precision_loss)]
-    let width = (ui.available_width() + GAP) / columns as f32 - GAP;
-    let id = ui.scope_id().with("genres");
-    widgets::visible_rows(ui, GENRES.len().div_ceil(columns), 64.0 + GAP, |ui, line, rect| {
-        for (column, (name, genre)) in GENRES.iter().skip(line * columns).take(columns).enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let left = rect.left() + (width + GAP) * column as f32;
-            let tile = Rect::from_min_size(pos2(left, rect.top()), vec2(width, 64.0));
-            let response = ui.interact(tile, id.with(name), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, *name));
-            let hover = ui.ctx().animate_bool_with_time(id.with((name, "survol")), response.hovered(), QUICK);
-            ui.painter().rect_filled(tile, 12, mix(RAISED, LINE, hover));
-            widgets::focus_ring(ui, &response, tile, 12);
-            paint_line(ui, pos2(tile.left() + 16.0, tile.center().y), name, strong(16.0), TEXT, width - 30.0);
-            if response.clicked() {
-                cx.asks.push(Ask::Search(format!("genre:\"{genre}\"")));
-            }
-        }
-    });
+    ui.add_space(6.0);
+    super::genres::tiles(ui, cx);
     ui.add_space(10.0);
     widgets::hint(ui, "Tu peux aussi coller ici un lien Spotify pour l'ouvrir.");
 }

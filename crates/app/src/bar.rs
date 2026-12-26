@@ -9,7 +9,7 @@ use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
 use crate::side::Side;
-use crate::theme::{LINE, MUSIC, PANEL, SOFT, TEXT, body, strong};
+use crate::theme::{LINE, music, PANEL, SOFT, TEXT, body, strong};
 use crate::tracks::{artist_routes, track_menu};
 use crate::transport::{self, Progress, Volume};
 use crate::widgets::{self, IconButton, Tone, button, menu, paint_line};
@@ -67,10 +67,10 @@ impl Bar {
         };
         devices::button(ui, cx, place(), id.with("appareils"));
         let queue = cx.side == Some(Side::Queue);
-        if IconButton::new(icons::LIST_MUSIC, "À suivre").lit(queue, MUSIC).show(ui, place(), id.with("file")).clicked() {
+        if IconButton::new(icons::LIST_MUSIC, "À suivre").lit(queue, music()).show(ui, place(), id.with("file")).clicked() {
             cx.asks.push(Ask::Side(Side::Queue));
         }
-        if IconButton::new(icons::MIC_VOCAL, "Paroles").lit(lyrics, MUSIC).show(ui, place(), id.with("paroles")).clicked() {
+        if IconButton::new(icons::MIC_VOCAL, "Paroles").lit(lyrics, music()).show(ui, place(), id.with("paroles")).clicked() {
             // Un second clic ramène à la page d'où l'on vient, comme dans Spotify.
             cx.asks.push(if lyrics { Ask::Back } else { Ask::Go(Route::Lyrics) });
         }
@@ -108,7 +108,7 @@ fn playing(ui: &mut Ui, cx: &mut Cx, area: Rect) {
     let artists = artist_routes(&track.artists, track.is_episode());
     let by = widgets::links(ui, cx, pos2(left, y + 10.0 - lift), width, 13.0, id.with("artistes"), &artists);
     if let Some(note) = note {
-        paint_line(ui, pos2(left, y + 20.0), &note, body(12.5), MUSIC, width);
+        paint_line(ui, pos2(left, y + 20.0), &note, body(12.5), music(), width);
     }
     let x = left + name.max(by).max(110.0).min(width) + 22.0;
     transport::heart(ui, cx, pos2(x, y), id.with("coeur"));

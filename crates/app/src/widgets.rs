@@ -15,7 +15,7 @@ use crate::cx::Cx;
 use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
-use crate::theme::{self, DANGER, GROUND, LINE, MUSIC, ON_MUSIC, PANEL, PEOPLE, QUICK, RAISED, SOFT, TEXT, body, mix, strong, title};
+use crate::theme::{self, DANGER, GROUND, LINE, music, ON_MUSIC, PANEL, PEOPLE, quick, RAISED, SOFT, TEXT, body, mix, strong, title};
 
 // --- Texte -----------------------------------------------------------------
 
@@ -86,14 +86,14 @@ pub fn bar<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 pub fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(22.0);
-    let response = ui.label(egui::RichText::new(text).font(title(19.0)));
+    ui.add_space(26.0);
+    let response = ui.label(egui::RichText::new(text).font(title(22.0)));
     response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
-    ui.add_space(2.0);
+    ui.add_space(4.0);
 }
 
 pub fn page_title(ui: &mut Ui, text: &str) {
-    let response = ui.label(egui::RichText::new(text).font(title(30.0)));
+    let response = ui.label(egui::RichText::new(text).font(title(36.0)));
     response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
     ui.add_space(6.0);
 }
@@ -151,7 +151,7 @@ impl<'a> IconButton<'a> {
         let sense = if self.enabled { Sense::click() } else { Sense::hover() };
         let response = ui.interact(rect, id, sense);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, self.enabled, self.label));
-        let hover = ui.ctx().animate_bool_with_time(id.with("survol"), response.hovered() && self.enabled, QUICK);
+        let hover = ui.ctx().animate_bool_with_time(id.with("survol"), response.hovered() && self.enabled, quick());
         if hover > 0.0 {
             ui.painter().circle_filled(center, 17.0, TEXT.gamma_multiply(0.08 * hover));
         }
@@ -175,13 +175,41 @@ pub fn round_button(ui: &mut Ui, icon: char, label: &str, on: bool, color: Color
     IconButton::new(icon, label).size(19.0).lit(on, color).show(ui, rect.center(), id)
 }
 
+/// Bouton large et rond, avec son pictogramme coloré.
+pub fn pill(ui: &mut Ui, icon: char, text: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(13.5), TEXT);
+    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 56.0, 40.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let hover = ui.ctx().animate_bool_with_time(response.id.with("survol"), response.hovered(), quick());
+    ui.painter().rect_filled(rect, 20, Color32::from_white_alpha(round(14.0 + 14.0 * hover)));
+    paint_icon(ui, pos2(rect.left() + 22.0, rect.center().y), icon, 16.0, music());
+    ui.painter().galley(pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0 - 1.0), galley, TEXT);
+    focus_ring(ui, &response, rect, 20);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Grand bouton rond de lecture.
+pub fn play_circle(ui: &Ui, center: Pos2, radius: f32, id: Id, label: &str, playing: bool) -> Response {
+    let rect = Rect::from_center_size(center, vec2(2.0 * radius, 2.0 * radius));
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), response.hovered(), quick());
+    let press = if response.is_pointer_button_down_on() { 0.95 } else { 1.0 + 0.04 * hover };
+    let shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(90) };
+    ui.painter().add(shadow.as_shape(rect.shrink(2.0), CornerRadius::same(round(radius))));
+    ui.painter().circle_filled(center, radius * press, mix(music(), Color32::WHITE, 0.22 * hover));
+    paint_icon(ui, center, if playing { icons::PAUSE_FILLED } else { icons::PLAY_FILLED }, radius * 0.86 * press, ON_MUSIC);
+    focus_ring(ui, &response, rect, CornerRadius::same(round(radius)));
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
+}
+
 /// Étiquette de filtre, pleine quand elle est choisie.
 pub fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(13.5), TEXT);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 32.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, text));
-    let hover = ui.ctx().animate_bool_with_time(response.id.with("survol"), response.hovered(), QUICK);
-    let lit = ui.ctx().animate_bool_with_time(response.id.with("choisi"), on, QUICK);
+    let hover = ui.ctx().animate_bool_with_time(response.id.with("survol"), response.hovered(), quick());
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("choisi"), on, quick());
     ui.painter().rect_filled(rect, 16, mix(mix(RAISED, LINE, hover), TEXT, lit));
     ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0 - vec2(0.0, 1.0), galley, mix(TEXT, GROUND, lit));
     focus_ring(ui, &response, rect, 16);
@@ -193,7 +221,7 @@ pub fn heading_more(ui: &mut Ui, text: &str, more: &str) -> bool {
     let top = ui.cursor().top();
     heading(ui, text);
     let galley = ui.painter().layout_no_wrap(more.to_owned(), strong(13.5), SOFT);
-    let center = f32::midpoint(top + 22.0, ui.cursor().top());
+    let center = f32::midpoint(top + 26.0, ui.cursor().top());
     let rect = Rect::from_min_size(pos2(ui.max_rect().right() - galley.size().x, center - 12.0), vec2(galley.size().x, 24.0));
     let response = ui.interact(rect, ui.scope_id().with((text, more)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("{more} : {text}")));
@@ -215,7 +243,7 @@ pub fn button(ui: &mut Ui, text: &str, tone: Tone) -> Response {
 
 pub fn button_enabled(ui: &mut Ui, text: &str, tone: Tone, enabled: bool) -> Response {
     let (fill, hovered, ink) = match tone {
-        Tone::Main => (MUSIC, mix(MUSIC, Color32::WHITE, 0.25), ON_MUSIC),
+        Tone::Main => (music(), mix(music(), Color32::WHITE, 0.25), ON_MUSIC),
         Tone::Quiet => (RAISED, LINE, TEXT),
         Tone::Danger => (Color32::TRANSPARENT, DANGER.gamma_multiply(0.14), DANGER),
     };
@@ -223,7 +251,7 @@ pub fn button_enabled(ui: &mut Ui, text: &str, tone: Tone, enabled: bool) -> Res
     let size = vec2(galley.size().x + 32.0, 36.0);
     let (rect, response) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
-    let hover = ui.ctx().animate_bool_with_time(response.id.with("survol"), response.hovered() && enabled, QUICK);
+    let hover = ui.ctx().animate_bool_with_time(response.id.with("survol"), response.hovered() && enabled, quick());
     let mut painter = ui.painter().clone();
     if !enabled {
         painter.multiply_opacity(0.45);
@@ -243,7 +271,7 @@ pub fn code(ui: &mut Ui, text: &str, label: &str) -> Response {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(14.0), TEXT);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 46.0, 32.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{label} : {text}")));
-    let hover = ui.ctx().animate_bool_with_time(response.id.with("survol"), response.hovered(), QUICK);
+    let hover = ui.ctx().animate_bool_with_time(response.id.with("survol"), response.hovered(), quick());
     ui.painter().rect_filled(rect, 9, mix(RAISED, LINE, hover));
     ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
     paint_icon(ui, pos2(rect.right() - 18.0, rect.center().y), icons::COPY, 15.0, mix(SOFT, TEXT, hover));
@@ -277,6 +305,23 @@ pub fn menu_item(ui: &mut Ui, icon: char, text: &str, danger: bool) -> bool {
     response.clicked()
 }
 
+/// Ligne qui ouvre un second menu à côté.
+pub fn submenu(ui: &mut Ui, icon: char, text: &str, content: impl FnOnce(&mut Ui)) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let open = egui::containers::menu::SubMenu::default().show(ui, &response, |ui| {
+        ui.set_width(228.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, content);
+    });
+    if response.hovered() || response.has_focus() || open.is_some() {
+        ui.painter().rect_filled(rect, 8, LINE.gamma_multiply(0.7));
+    }
+    paint_icon(ui, pos2(rect.left() + 20.0, rect.center().y), icon, 16.0, SOFT);
+    paint_line(ui, pos2(rect.left() + 40.0, rect.center().y), text, body(14.0), TEXT, rect.width() - 66.0);
+    paint_icon(ui, pos2(rect.right() - 16.0, rect.center().y), icons::CHEVRON_RIGHT, 14.0, SOFT);
+}
+
 pub fn menu_separator(ui: &mut Ui) {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 1.0));
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, LINE));
@@ -284,7 +329,7 @@ pub fn menu_separator(ui: &mut Ui) {
 
 /// Taille et comportement communs à tous les menus.
 pub fn menu(popup: egui::Popup, content: impl FnOnce(&mut Ui)) {
-    popup.width(236.0).show(|ui| {
+    popup.width(252.0).show(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         content(ui);
     });
@@ -339,12 +384,12 @@ impl Slider<'_> {
             info
         });
         let held = response.hovered() || response.dragged() || response.has_focus();
-        let hover = ui.ctx().animate_bool_with_time(id.with("survol"), held && self.enabled, QUICK);
+        let hover = ui.ctx().animate_bool_with_time(id.with("survol"), held && self.enabled, quick());
         let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0 + 2.0 * hover));
         let x = track.left() + track.width() * shown;
         ui.painter().rect_filled(track, 3, TEXT.gamma_multiply(0.16));
         if shown > 0.0 {
-            ui.painter().rect_filled(track.with_max_x(x), 3, mix(TEXT, MUSIC, hover));
+            ui.painter().rect_filled(track.with_max_x(x), 3, mix(TEXT, music(), hover));
         }
         if hover > 0.0 {
             ui.painter().circle_filled(pos2(x, track.center().y), 7.0 * hover, TEXT);
@@ -373,7 +418,7 @@ pub fn paint_cover(ui: &Ui, cx: &mut Cx, rect: Rect, url: Option<&str>, size: Si
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn round(value: f32) -> u8 {
+pub fn round(value: f32) -> u8 {
     value.round() as u8
 }
 

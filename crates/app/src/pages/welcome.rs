@@ -3,7 +3,7 @@ use unisson_core::Command;
 
 use super::settings::ClientId;
 use crate::cx::Cx;
-use crate::theme::{MUSIC, PEOPLE, RAISED, SOFT, body, strong, title};
+use crate::theme::{music, PEOPLE, RAISED, SOFT, body, strong, title};
 use crate::widgets::{Tone, button, hint, prose};
 
 const WIDTH: f32 = 560.0;
@@ -27,9 +27,9 @@ fn mark(ui: &mut Ui) {
     }));
     points.push(at(45.0, 16.0));
     let ends = [points[0], at(45.0, 16.0)];
-    ui.painter().line(points, Stroke::new(7.0 * unit, MUSIC));
+    ui.painter().line(points, Stroke::new(7.0 * unit, music()));
     ui.painter().line_segment([at(32.0, 46.0), at(32.0, 53.0)], Stroke::new(7.0 * unit, PEOPLE));
-    for (center, color) in [(ends[0], MUSIC), (ends[1], MUSIC), (at(32.0, 46.0), PEOPLE), (at(32.0, 53.0), PEOPLE)] {
+    for (center, color) in [(ends[0], music()), (ends[1], music()), (at(32.0, 46.0), PEOPLE), (at(32.0, 53.0), PEOPLE)] {
         ui.painter().circle_filled(center, 3.5 * unit, color);
     }
 }
@@ -105,7 +105,7 @@ impl Welcome {
         for (index, step) in STEPS.into_iter().enumerate() {
             ui.horizontal_top(|ui| {
                 let (_, rect) = ui.allocate_space(vec2(14.0, 20.0));
-                ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, index + 1, strong(15.0), MUSIC);
+                ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, index + 1, strong(15.0), music());
                 text(ui, step);
             });
         }

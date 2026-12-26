@@ -14,7 +14,7 @@ use crate::icons;
 use crate::pages::Route;
 use crate::spotify_people;
 use crate::spotify_thread::ChatView;
-use crate::theme::{ON_MUSIC, PANEL, PEOPLE, QUICK, RAISED, SOFT, TEXT, body, strong, title};
+use crate::theme::{ON_MUSIC, PANEL, PEOPLE, quick, RAISED, SOFT, TEXT, body, strong, title};
 use crate::thread::ThreadView;
 use crate::widgets::{self, IconButton, Tone, button, menu, menu_item, menu_separator, paint_line};
 
@@ -286,7 +286,7 @@ fn friend_row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, friend: &Friend) {
     let open = ui.interact(frame, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     open.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
     let inside = open.contains_pointer();
-    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), inside, QUICK);
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), inside, quick());
     let behind = crate::theme::mix(PANEL, RAISED, hover * 0.8);
     if hover > 0.0 {
         ui.painter().rect_filled(frame, 12, behind);

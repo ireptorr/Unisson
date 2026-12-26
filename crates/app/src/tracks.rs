@@ -9,7 +9,7 @@ use eframe::egui::{
     self, Color32, CursorIcon, DragAndDrop, Id, Key, Modifiers, Popup, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 use unisson_core::model::{Named, Page, Track};
-use unisson_core::{Command, LinkStatus, Remote, SpotifyJamStep, shareable};
+use unisson_core::{Command, LinkStatus, RadioSeed, Remote, SpotifyJamStep, shareable};
 use unisson_protocol::JamAction;
 
 use crate::cx::{Cx, Dragged};
@@ -18,10 +18,12 @@ use crate::format::{self, duration};
 use crate::icons;
 use crate::pages::{Chunks, Route};
 use crate::pictures::Size;
-use crate::theme::{LINE, MUSIC, PEOPLE, QUICK, RAISED, SOFT, TEXT, body, mix, strong};
-use crate::widgets::{self, IconButton, menu, menu_item, menu_separator, paint_icon, paint_line};
+use crate::theme::{LINE, music, PEOPLE, quick, RAISED, SOFT, TEXT, body, mix, strong};
+use crate::widgets::{self, IconButton, menu, menu_item, menu_separator, paint_icon, paint_line, submenu};
 
 pub const ROW: f32 = 56.0;
+/// Sans pochette, sur une seule ligne de texte.
+const COMPACT: f32 = 34.0;
 const HEADER: f32 = 34.0;
 
 pub fn artist_routes(artists: &[Named], episode: bool) -> Vec<(&str, Option<Route>)> {
@@ -66,6 +68,9 @@ fn liked(ui: &Ui, cx: &Cx, uri: &str) -> Option<bool> {
     if cx.state.player.is_current(uri) {
         return cx.state.player.saved;
     }
+    if uri.contains(":track:") {
+        return cx.hearts.get(ui.ctx(), uri);
+    }
     let id = Id::unique(("aimé", uri, cx.state.library));
     let remote = ui.data(|data| data.get_temp::<Remote<Vec<bool>>>(id)).unwrap_or_else(|| {
         let wanted = [uri.to_owned()];
@@ -74,6 +79,35 @@ fn liked(ui: &Ui, cx: &Cx, uri: &str) -> Option<bool> {
         remote
     });
     remote.get()?.ok()?.first().copied()
+}
+
+/// Radio à partir d'un titre, qui joue en premier.
+pub fn radio_of(track: &Track) -> RadioSeed {
+    RadioSeed { uri: track.uri.clone(), name: track.name.clone(), artist: track.artists.first().cloned(), first: Some(track.clone()) }
+}
+
+/// Copier de quoi partager un élément.
+pub fn share_menu(ui: &mut Ui, cx: &mut Cx, uri: &str, words: &str) {
+    submenu(ui, icons::SHARE_2, "Partager", |ui| {
+        let address = link(uri);
+        let path = address.trim_start_matches("https://open.spotify.com/").to_owned();
+        let embed = format!(
+            "<iframe src=\"https://open.spotify.com/embed/{path}\" width=\"100%\" height=\"352\" frameborder=\"0\" allow=\"encrypted-media\" loading=\"lazy\"></iframe>"
+        );
+        for (icon, text, copied, done) in [
+            (icons::LINK, "Copier le lien", address.as_str(), "Lien copié."),
+            (icons::HASH, "Copier l'URI Spotify", uri, "URI copié."),
+            (icons::FILE_TEXT, "Copier le nom", words, "Nom copié."),
+            (icons::CODE, "Copier le code d'intégration", embed.as_str(), "Code copié."),
+        ] {
+            if menu_item(ui, icon, text, false) {
+                cx.copy(ui.ctx(), copied, done);
+            }
+        }
+        if menu_item(ui, icons::EXTERNAL_LINK, "Ouvrir dans le navigateur", false) {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&address));
+        }
+    });
 }
 
 pub fn track_menu(ui: &mut Ui, cx: &mut Cx, track: &Track) {
@@ -103,6 +137,9 @@ pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -
         (false, true) => "Ajouter au jam",
         (false, false) => "Ajouter à la file",
     };
+    if !in_jam && !in_spotify_jam && menu_item(ui, icons::LIST_START, "Lire ensuite", false) {
+        cx.send(Command::PlayNext(Arc::from(tracks)));
+    }
     if menu_item(ui, icons::LIST_PLUS, label, false) {
         cx.send(Command::EnqueueAll(Arc::from(tracks)));
     }
@@ -163,6 +200,9 @@ pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -
         cx.open(Dialog::SendOnSpotify(first.clone()));
     }
     menu_separator(ui);
+    if !first.is_episode() && menu_item(ui, icons::RADIO, "Lancer la radio du titre", false) {
+        cx.send(Command::Radio(radio_of(first)));
+    }
     if first.is_episode() {
         if let Some(route) = album_route(first)
             && menu_item(ui, icons::PODCAST, "Voir le podcast", false)
@@ -182,10 +222,12 @@ pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -
         {
             cx.go(route);
         }
+        if menu_item(ui, icons::FILE_TEXT, "Voir les crédits", false) {
+            let dialog = Dialog::credits(cx, first);
+            cx.open(dialog);
+        }
     }
-    if menu_item(ui, icons::LINK, "Copier le lien", false) {
-        cx.copy(ui.ctx(), &link(&first.uri), "Lien copié.");
-    }
+    share_menu(ui, cx, &first.uri, &format!("{} · {}", first.name, first.artist_names()));
     change
 }
 
@@ -199,11 +241,15 @@ pub struct Row<'a> {
     pub note: Option<&'a str>,
     /// Entrée d'un jam que l'on peut retirer.
     pub entry: Option<u64>,
+    /// Rang dans la liste, à partir de zéro.
+    pub place: usize,
 }
 
 /// Bords des colonnes, communs aux lignes et à leur en-tête.
 struct Columns {
     left: f32,
+    /// Artistes à part du nom, dans une liste compacte.
+    artists: Option<f32>,
     side: Option<f32>,
     date: Option<f32>,
     right: f32,
@@ -211,20 +257,23 @@ struct Columns {
 
 impl Columns {
     /// Les colonnes disparaissent quand la place manque, le nom du titre jamais.
-    fn new(rect: Rect, side: bool, date: bool) -> Self {
+    fn new(rect: Rect, side: bool, date: bool, compact: bool) -> Self {
         let width = rect.width();
         let date = date && width > 700.0;
-        let share = if date { 0.5 } else { 0.6 };
+        let at = |share: f32| rect.left() + (width * share).round();
+        let artists = (compact && width > 420.0).then(|| at(if width > 700.0 { 0.33 } else { 0.42 }));
+        let share = if compact { 0.56 } else if date { 0.48 } else { 0.58 };
         Self {
-            left: rect.left() + 62.0,
-            side: (side && width > 520.0).then(|| rect.left() + (width * share).round()),
-            date: date.then(|| rect.left() + (width * 0.76).round()),
-            right: rect.right() - 98.0,
+            left: rect.left() + if compact { 46.0 } else { 62.0 },
+            artists,
+            side: (side && width > if compact { 640.0 } else { 520.0 }).then(|| at(share)),
+            date: date.then(|| at(0.74)),
+            right: rect.right() - 132.0,
         }
     }
 
     fn after_name(&self) -> f32 {
-        self.side.or(self.date).unwrap_or(self.right)
+        self.artists.or(self.side).or(self.date).unwrap_or(self.right)
     }
 }
 
@@ -236,7 +285,7 @@ struct Drawn {
 
 /// Dessine un titre. Vrai si l'utilisateur veut le lire.
 pub fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row) -> bool {
-    let drawn = draw(ui, cx, rect, id, row, false, false);
+    let drawn = draw(ui, cx, rect, id, row, false, false, false);
     let entry = row.entry;
     let mut content = |ui: &mut Ui| {
         track_menu(ui, cx, row.track);
@@ -252,30 +301,39 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row) -> bool {
     drawn.play
 }
 
-fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool, movable: bool) -> Drawn {
+#[expect(clippy::too_many_arguments, reason = "chaque liste règle ses lignes à sa façon")]
+fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool, movable: bool, liked: bool) -> Drawn {
     let Row { track, number, note, .. } = *row;
+    let compact = rect.height() < ROW - 1.0;
+    let barred = track.explicit && cx.state.session.preferences.hide_explicit;
+    let playable = track.playable && !barred;
     let current = cx.state.player.is_current(&track.uri);
     let playing = current && !cx.state.player.paused;
     let area = ui.interact(rect, id, if movable { Sense::click_and_drag() } else { Sense::CLICK });
     let hovered = area.hovered() || area.contains_pointer();
-    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), hovered, QUICK);
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), hovered, quick());
     if selected {
         ui.painter().rect_filled(rect, 10, LINE);
     } else if hover > 0.0 {
         ui.painter().rect_filled(rect, 10, RAISED.gamma_multiply(0.75 * hover));
     }
-    if !track.playable {
-        ui.set_opacity(0.45);
+    if !playable {
+        ui.set_opacity(0.4);
     }
 
     let middle = rect.center().y;
-    let square = Rect::from_center_size(pos2(rect.left() + 28.0, middle), vec2(40.0, 40.0));
-    let play = ui.interact(square, id.with("lire"), if track.playable { Sense::click() } else { Sense::hover() });
-    play.widget_info(|| WidgetInfo::labeled(Role::Button, track.playable, format!("Lire {}", track.name)));
+    let square = if compact {
+        Rect::from_center_size(pos2(rect.left() + 24.0, middle), vec2(28.0, 28.0))
+    } else {
+        Rect::from_center_size(pos2(rect.left() + 28.0, middle), vec2(40.0, 40.0))
+    };
+    let number = number.or_else(|| compact.then_some(row.place + 1));
+    let play = ui.interact(square, id.with("lire"), if playable { Sense::click() } else { Sense::hover() });
+    play.widget_info(|| WidgetInfo::labeled(Role::Button, playable, format!("Lire {}", track.name)));
     let covered = playing || hovered || play.has_focus();
     if let Some(number) = number {
         if !covered {
-            ui.painter().text(square.center(), egui::Align2::CENTER_CENTER, number, body(14.0), if current { MUSIC } else { SOFT });
+            ui.painter().text(square.center(), egui::Align2::CENTER_CENTER, number, body(14.0), if current { music() } else { SOFT });
         }
     } else if covered {
         widgets::paint_cover(ui, cx, square, track.image.as_deref(), Size::Small, 6.0);
@@ -284,24 +342,30 @@ fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool,
         widgets::cover(ui, cx, square, track.image.as_deref(), Size::Small, 6.0);
     }
     if playing && !hovered {
-        widgets::bars(ui, square.center(), MUSIC);
-    } else if covered && track.playable {
+        widgets::bars(ui, square.center(), music());
+    } else if covered && playable {
         paint_icon(ui, square.center(), if playing { icons::PAUSE_FILLED } else { icons::PLAY_FILLED }, 16.0, TEXT);
     }
     widgets::focus_ring(ui, &play, square, 6);
 
-    let columns = Columns::new(rect, note.is_some() || (number.is_none() && track.album.is_some()), track.added.is_some());
+    let with_album = (row.number.is_none() || compact) && track.album.is_some();
+    let columns = Columns::new(rect, note.is_some() || with_album && row.number.is_none(), track.added.is_some(), compact);
     let width = columns.after_name() - columns.left - 16.0;
-    paint_line(ui, pos2(columns.left, middle - 9.5), &track.name, strong(14.5), if current { MUSIC } else { TEXT }, width);
-    let mut below = pos2(columns.left, middle + 10.5);
-    if track.explicit {
+    let ink = if current { music() } else { TEXT };
+    let up = if compact { 0.0 } else { 9.5 };
+    paint_line(ui, pos2(columns.left, middle - up), &track.name, strong(if compact { 14.0 } else { 14.5 }), ink, width);
+    let mut below = columns.artists.map_or(pos2(columns.left, middle + 10.5), |x| pos2(x, middle));
+    let end = if columns.artists.is_some() { columns.side.or(columns.date).unwrap_or(columns.right) - 12.0 } else { columns.left + width };
+    if track.explicit && (!compact || columns.artists.is_some()) {
         let mark = Rect::from_center_size(pos2(below.x + 7.0, below.y), vec2(14.0, 14.0));
         ui.painter().rect_filled(mark, 3, SOFT.gamma_multiply(0.85));
         ui.painter().text(mark.center(), egui::Align2::CENTER_CENTER, "E", strong(10.0), crate::theme::GROUND);
         below.x += 20.0;
     }
     let artists = artist_routes(&track.artists, track.is_episode());
-    widgets::links(ui, cx, below, columns.left + width - below.x, 13.0, id.with("artistes"), &artists);
+    if !compact || columns.artists.is_some() {
+        widgets::links(ui, cx, below, end - below.x, 13.0, id.with("artistes"), &artists);
+    }
     if let Some(side) = columns.side {
         let width = columns.date.unwrap_or(columns.right) - side - 12.0;
         if let Some(note) = note {
@@ -312,6 +376,18 @@ fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool,
     }
     if let (Some(date), Some(added)) = (columns.date, &track.added) {
         paint_line(ui, pos2(date, middle), &format::iso_date(added), body(13.5), SOFT, columns.right - date - 4.0);
+    }
+    if !track.is_episode() && track.uri.contains(":track:") {
+        let saved = liked || if current { cx.state.player.saved } else { cx.hearts.get(ui.ctx(), &track.uri) } == Some(true);
+        if saved || hovered {
+            let (icon, label) =
+                if saved { (icons::HEART_FILLED, "Ne plus liker") } else { (icons::HEART, "Liker") };
+            let label = format!("{label} {}", track.name);
+            let heart = IconButton::new(icon, &label).size(16.0).lit(saved, music());
+            if heart.show(ui, pos2(rect.right() - 108.0, middle), id.with("coeur")).clicked() {
+                cx.send(Command::Save { uri: track.uri.clone(), name: track.name.clone(), saved: !saved });
+            }
+        }
     }
     let length = duration(Duration::from_millis(track.duration_ms));
     ui.painter().text(pos2(rect.right() - 48.0, middle), egui::Align2::RIGHT_CENTER, length, body(13.5), SOFT);
@@ -327,7 +403,7 @@ fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool,
         // Le bouton de la ligne en cours met en pause et reprend, il ne relance pas.
         cx.send(Command::Toggle);
     }
-    Drawn { play: track.playable && ((clicked && !current) || area.double_clicked()), area, more }
+    Drawn { play: playable && ((clicked && !current) || area.double_clicked()), area, more }
 }
 
 // --- Une liste ---------------------------------------------------------------
@@ -351,16 +427,18 @@ pub struct List<'a> {
     /// L'ordre montré est celui de la playlist, et l'utilisateur peut le changer.
     pub sortable: bool,
     pub revision: u64,
+    /// À la place de l'album, une note par titre.
+    pub notes: Option<&'a [String]>,
 }
 
 pub fn list(ui: &mut Ui, cx: &mut Cx, salt: &str, tracks: &[Track], context: Option<&str>, numbered: bool) {
-    let list = List { salt, tracks, context, numbered, origin: Origin::Elsewhere, sortable: false, revision: tracks.len() as u64 };
+    let list = List { salt, tracks, context, numbered, origin: Origin::Elsewhere, sortable: false, revision: tracks.len() as u64, notes: None };
     list.show(ui, cx);
 }
 
 impl List<'_> {
     pub fn show(self, ui: &mut Ui, cx: &mut Cx) -> Option<Change> {
-        let Self { salt, tracks, context, numbered, origin, sortable, revision } = self;
+        let Self { salt, tracks, context, numbered, origin, sortable, revision, notes } = self;
         let id = ui.scope_id().with(salt);
         let memory = id.with("sélection");
         let mut selection =
@@ -369,14 +447,15 @@ impl List<'_> {
         let before = selection.rows.clone();
         let (mut wanted, mut change) = (None, None);
         let top = ui.cursor().top();
+        let height = if cx.state.session.preferences.compact_tracks { COMPACT } else { ROW };
         let modifiers = ui.input(|input| input.modifiers);
 
-        widgets::visible_rows(ui, tracks.len(), ROW, |ui, index, rect| {
+        widgets::visible_rows(ui, tracks.len(), height, |ui, index, rect| {
             let track = &tracks[index];
             // Le numéro d'album repart de un à chaque disque.
             let number = numbered.then(|| 1 + tracks[..index].iter().filter(|other| other.disc == track.disc).count());
             let picked = selection.rows.contains(&index);
-            let drawn = draw(ui, cx, rect, id.with(index), &Row { track, number, note: None, entry: None }, picked, true);
+            let drawn = draw(ui, cx, rect, id.with(index), &Row { track, number, note: notes.and_then(|notes| notes.get(index)).map(String::as_str), entry: None, place: index }, picked, true, origin == Origin::Liked);
             if drawn.play {
                 wanted = Some(index);
             }
@@ -401,10 +480,14 @@ impl List<'_> {
         });
 
         let area = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-        if sortable && let Some(moved) = drop_target(ui, id, area, tracks.len()) {
+        if sortable && let Some(moved) = drop_target(ui, id, area, tracks.len(), height) {
             change = Some(moved);
         }
-        if ui.memory(|memory| memory.focused().is_none()) && !Popup::is_any_open(ui.ctx()) && !selection.rows.is_empty() {
+        let free = ui.memory(|memory| memory.focused().is_none()) && !Popup::is_any_open(ui.ctx());
+        if free && let Origin::Playlist(playlist) = origin {
+            paste(ui, cx, playlist);
+        }
+        if free && !selection.rows.is_empty() {
             keys(ui, cx, tracks, origin, &mut selection, &mut wanted, &mut change);
         }
         if let Some(start) = wanted {
@@ -458,8 +541,17 @@ fn keys(
             select(selection, next, Modifiers::NONE);
         }
     }
+    let taken = |wanted: fn(&egui::Event) -> bool| {
+        ui.input_mut(|input| input.events.iter().position(wanted).map(|at| input.events.remove(at)).is_some())
+    };
+    let cut = taken(|event| matches!(event, egui::Event::Cut));
+    if cut || taken(|event| matches!(event, egui::Event::Copy)) {
+        let links: Vec<String> = selection.rows.iter().filter_map(|row| tracks.get(*row)).map(|track| link(&track.uri)).collect();
+        let done = if links.len() > 1 { format!("{} titres copiés.", links.len()) } else { "Titre copié.".to_owned() };
+        cx.copy(ui.ctx(), &links.join("\n"), &done);
+    }
     if let Origin::Playlist(playlist) = origin
-        && pressed(Modifiers::NONE, Key::Delete)
+        && (cut || pressed(Modifiers::NONE, Key::Delete))
     {
         let uris: Vec<String> = selection.rows.iter().filter_map(|row| tracks.get(*row)).map(|track| track.uri.clone()).collect();
         cx.send(Command::RemoveFromPlaylist { playlist: playlist.to_owned(), uris: uris.clone() });
@@ -467,9 +559,33 @@ fn keys(
     }
 }
 
+/// Des liens de titres collés dans une playlist l'y ajoutent.
+fn paste(ui: &Ui, cx: &Cx, playlist: &str) {
+    let pasted = ui.input_mut(|input| {
+        let at = input.events.iter().position(|event| matches!(event, egui::Event::Paste(_)))?;
+        if let egui::Event::Paste(text) = input.events.remove(at) { Some(text) } else { None }
+    });
+    let Some(text) = pasted else { return };
+    let tracks: Vec<Track> = text.split_whitespace().filter_map(track_uri).map(|uri| Track { uri, ..Track::default() }).collect();
+    if tracks.is_empty() {
+        return cx.send(Command::Notify("Copie d'abord des titres Spotify.".to_owned()));
+    }
+    let name = cx.shelf.find(&format!("spotify:playlist:{playlist}")).map(|card| card.name.clone()).unwrap_or_default();
+    cx.send(Command::AddToPlaylist { playlist: playlist.to_owned(), playlist_name: name, tracks: tracks.into(), twice: false });
+}
+
+/// Adresse d'un titre ou d'un épisode, à partir de son lien ou de son URI.
+fn track_uri(text: &str) -> Option<String> {
+    match crate::pages::target(text)? {
+        crate::pages::Target::Track(id) => Some(format!("spotify:track:{id}")),
+        crate::pages::Target::Episode(id) => Some(format!("spotify:episode:{id}")),
+        crate::pages::Target::Page(_) => None,
+    }
+}
+
 /// Trait qui montre où tomberont les titres déplacés dans leur propre liste.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn drop_target(ui: &Ui, list: Id, area: Rect, count: usize) -> Option<Change> {
+fn drop_target(ui: &Ui, list: Id, area: Rect, count: usize, height: f32) -> Option<Change> {
     let dragged = DragAndDrop::payload::<Dragged>(ui.ctx()).filter(|dragged| dragged.list == list)?;
     let pointer = ui.input(|input| input.pointer.interact_pos())?;
     let clip = ui.clip_rect();
@@ -483,8 +599,8 @@ fn drop_target(ui: &Ui, list: Id, area: Rect, count: usize) -> Option<Change> {
         ui.scroll_with_delta(vec2(0.0, push * 0.2));
         ui.ctx().request_repaint();
     }
-    let before = (((pointer.y - area.top()) / ROW).round().max(0.0) as usize).min(count);
-    let y = area.top() + ROW * before as f32;
+    let before = (((pointer.y - area.top()) / height).round().max(0.0) as usize).min(count);
+    let y = area.top() + height * before as f32;
     ui.painter().hline(area.left() + 6.0..=area.right() - 6.0, y, Stroke::new(3.0, PEOPLE));
     if !ui.input(|input| input.pointer.any_released()) {
         return None;
@@ -513,6 +629,7 @@ pub fn reorder(tracks: &mut Vec<Track>, from: &[usize], before: usize) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Column {
     Name,
+    Artist,
     Album,
     Date,
     Length,
@@ -542,6 +659,7 @@ fn compare(a: &Track, b: &Track, column: Column) -> Ordering {
     let album = |track: &Track| track.album.as_ref().map(|album| folded(&album.name)).unwrap_or_default();
     match column {
         Column::Name => folded(&a.name).cmp(&folded(&b.name)),
+        Column::Artist => folded(&a.artist_names()).cmp(&folded(&b.artist_names())),
         Column::Album => album(a).cmp(&album(b)),
         Column::Date => a.added.cmp(&b.added),
         Column::Length => a.duration_ms.cmp(&b.duration_ms),
@@ -549,10 +667,15 @@ fn compare(a: &Track, b: &Track, column: Column) -> Ordering {
 }
 
 impl Table {
-    /// Bouton et champ de filtre, à placer dans la barre d'actions de la page.
-    pub fn tools(&mut self, ui: &mut Ui) {
+    /// Bouton et champ de filtre, puis choix de l'affichage, à placer dans la barre d'actions de la page.
+    pub fn tools(&mut self, ui: &mut Ui, cx: &Cx) {
+        let asked = take_filter(ui.ctx());
+        self.filtering |= asked;
         if self.filtering {
             let (field, _) = widgets::text_field(ui, &mut self.filter, "Filtrer la liste", "Titre, artiste ou album", 210.0);
+            if asked {
+                field.request_focus();
+            }
             if ui.input(|input| input.key_pressed(Key::Escape)) && (field.has_focus() || field.lost_focus()) {
                 self.filter.clear();
                 self.filtering = false;
@@ -560,6 +683,34 @@ impl Table {
         } else if widgets::round_button(ui, icons::FILTER, "Filtrer la liste", false, SOFT).clicked() {
             self.filtering = true;
         }
+        self.arrange(ui, cx);
+    }
+
+    fn arrange(&mut self, ui: &mut Ui, cx: &Cx) {
+        let compact = cx.state.session.preferences.compact_tracks;
+        let more = widgets::round_button(ui, if compact { icons::ALIGN_JUSTIFY } else { icons::LIST }, "Trier et afficher", false, SOFT);
+        menu(Popup::menu(&more), |ui| {
+            let sorted = self.sort;
+            for (column, text) in [
+                (None, "Ordre de la liste"),
+                (Some(Column::Name), "Titre"),
+                (Some(Column::Artist), "Artiste"),
+                (Some(Column::Album), "Album"),
+                (Some(Column::Date), "Date d'ajout"),
+                (Some(Column::Length), "Durée"),
+            ] {
+                let on = sorted.map(|(column, _)| column) == column;
+                if menu_item(ui, if on { icons::CHECK } else { ' ' }, text, false) {
+                    self.sort = column.map(|column| (column, on && !sorted.is_some_and(|(_, reversed)| reversed)));
+                }
+            }
+            menu_separator(ui);
+            for (wanted, text) in [(false, "Liste avec pochettes"), (true, "Liste compacte")] {
+                if menu_item(ui, if compact == wanted { icons::CHECK } else { ' ' }, text, false) {
+                    cx.prefer(|preferences| preferences.compact_tracks = wanted);
+                }
+            }
+        });
     }
 
     fn altered(&self) -> bool {
@@ -575,12 +726,12 @@ impl Table {
         origin: Origin,
         load: impl Fn(u32) -> Remote<Page<Track>>,
     ) -> Option<Change> {
-        self.header(ui, chunks.items.iter().any(|track| track.added.is_some()));
+        self.header(ui, cx.state.session.preferences.compact_tracks, chunks.items.iter().any(|track| track.added.is_some()));
         if !self.altered() {
             self.made_of = None;
             let sortable = matches!(origin, Origin::Playlist(_));
             let list =
-                List { salt: "titres", tracks: &chunks.items, context, numbered: false, origin, sortable, revision: chunks.revision };
+                List { salt: "titres", tracks: &chunks.items, context, numbered: false, origin, sortable, revision: chunks.revision, notes: None };
             let change = list.show(ui, cx);
             chunks.more(ui, load);
             return change;
@@ -608,15 +759,16 @@ impl Table {
             origin,
             sortable: false,
             revision: self.views << 32,
+            notes: None,
         };
         let change = list.show(ui, cx);
         chunks.more(ui, load);
         change
     }
 
-    fn header(&mut self, ui: &mut Ui, dated: bool) {
+    fn header(&mut self, ui: &mut Ui, compact: bool, dated: bool) {
         let (id, rect) = ui.allocate_space(vec2(ui.available_width(), HEADER));
-        let columns = Columns::new(rect, true, dated);
+        let columns = Columns::new(rect, true, dated, compact);
         let mut cell = |x: f32, column: Column, text: &str, spoken: &str, right: bool| {
             let sorted = self.sort.filter(|(sorted, _)| *sorted == column);
             let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(13.0), SOFT);
@@ -629,7 +781,7 @@ impl Table {
             ui.painter().galley_with_override_text_color(pos2(left, rect.center().y - galley.size().y / 2.0), galley, color);
             if let Some((_, reversed)) = sorted {
                 let icon = if reversed { icons::ARROW_DOWN } else { icons::ARROW_UP };
-                paint_icon(ui, pos2(area.right() - 8.0, rect.center().y), icon, 13.0, MUSIC);
+                paint_icon(ui, pos2(area.right() - 8.0, rect.center().y), icon, 13.0, music());
             }
             if response.clicked() {
                 self.sort = match sorted {
@@ -640,6 +792,9 @@ impl Table {
             }
         };
         cell(columns.left, Column::Name, "Titre", "Trier par titre", false);
+        if let Some(artists) = columns.artists {
+            cell(artists, Column::Artist, "Artiste", "Trier par artiste", false);
+        }
         if let Some(side) = columns.side {
             cell(side, Column::Album, "Album", "Trier par album", false);
         }
@@ -649,6 +804,32 @@ impl Table {
         cell(rect.right() - 48.0, Column::Length, "Durée", "Trier par durée", true);
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, mix(RAISED, LINE, 0.5)));
         ui.add_space(6.0);
+    }
+}
+
+fn filter_flag() -> Id {
+    Id::unique("filtrer la page")
+}
+
+/// Ctrl+F : la page ouverte montre son filtre, si elle en a un.
+pub fn ask_filter(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(filter_flag(), 0_u8));
+    ctx.request_repaint();
+}
+
+pub fn take_filter(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| data.remove_temp::<u8>(filter_flag())).is_some()
+}
+
+/// Vrai une image plus tard, si aucune page n'en a voulu.
+pub fn filter_unused(ctx: &egui::Context) -> bool {
+    match ctx.data(|data| data.get_temp::<u8>(filter_flag())) {
+        None => false,
+        Some(0) => {
+            ctx.data_mut(|data| data.insert_temp(filter_flag(), 1_u8));
+            false
+        }
+        Some(_) => take_filter(ctx),
     }
 }
 

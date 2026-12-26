@@ -8,7 +8,7 @@ use crate::cx::Cx;
 use crate::dialogs::{Dialog, Purpose, code_form};
 use crate::format::count;
 use crate::icons;
-use crate::theme::{GROUND, MUSIC, PANEL, PEOPLE, SOFT, TEXT, body, strong, title};
+use crate::theme::{GROUND, music, PANEL, PEOPLE, SOFT, TEXT, body, strong, title};
 use crate::tracks::{ROW, Row, row};
 use crate::widgets::{self, IconButton, Tone, button, checkbox, empty, heading, page_title, paint_line};
 
@@ -97,7 +97,7 @@ fn room(ui: &mut Ui, cx: &mut Cx, jam: &JamState) {
         let id = ui.scope_id().with("en-lecture");
         let track = from_shared(&playback.track);
         widgets::visible_rows(ui, 1, ROW, |ui, _, rect| {
-            if row(ui, cx, rect, id, &Row { track: &track, number: None, note: None, entry: None }) && playback.paused {
+            if row(ui, cx, rect, id, &Row { track: &track, number: None, note: None, entry: None, place: 0 }) && playback.paused {
                 cx.send(Command::Toggle);
             }
         });
@@ -117,7 +117,7 @@ fn room(ui: &mut Ui, cx: &mut Cx, jam: &JamState) {
         let note = format!("Ajouté par {}", if entry.added_by == me { "toi" } else { cx.state.social.name_of(&entry.added_by) });
         let removable = (control || entry.added_by == me).then_some(entry.id);
         let track = from_shared(&entry.track);
-        if row(ui, cx, rect, id.with(entry.id), &Row { track: &track, number: None, note: Some(&note), entry: removable }) && control {
+        if row(ui, cx, rect, id.with(entry.id), &Row { track: &track, number: None, note: Some(&note), entry: removable, place: index }) && control {
             cx.send(Command::Jam(JamAction::Play { track: entry.track.clone() }));
         }
     });
@@ -146,7 +146,7 @@ fn members(ui: &mut Ui, cx: &mut Cx, jam: &JamState, host: bool) {
             let end = x + galley.size().x;
             ui.painter().galley(pos2(x, middle - galley.size().y / 2.0), galley, TEXT);
             if leads {
-                widgets::paint_icon(ui, pos2(end + 18.0, middle), icons::CROWN, 14.0, MUSIC);
+                widgets::paint_icon(ui, pos2(end + 18.0, middle), icons::CROWN, 14.0, music());
                 paint_line(ui, pos2(end + 29.0, middle), "Hôte", body(13.0), SOFT, 40.0);
             } else if removable
                 && IconButton::new(icons::X, &format!("Exclure {name}"))

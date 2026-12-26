@@ -5,7 +5,7 @@ use unisson_core::Command;
 
 use crate::cx::Cx;
 use crate::icons;
-use crate::theme::{MUSIC, SOFT, TEXT, body, strong};
+use crate::theme::{music, SOFT, TEXT, body, strong};
 use crate::widgets::{self, IconButton, menu_item, menu_separator, paint_line};
 
 fn icon(kind: &str) -> char {
@@ -21,7 +21,7 @@ fn icon(kind: &str) -> char {
 
 pub fn button(ui: &Ui, cx: &mut Cx, center: eframe::egui::Pos2, id: eframe::egui::Id) {
     let elsewhere = cx.state.devices.remote.is_some();
-    let button = IconButton::new(icons::DEVICES, "Appareils").lit(elsewhere, MUSIC).show(ui, center, id);
+    let button = IconButton::new(icons::DEVICES, "Appareils").lit(elsewhere, music()).show(ui, center, id);
     if button.clicked() {
         cx.send(Command::RefreshDevices);
     }
@@ -34,7 +34,7 @@ fn list(ui: &mut Ui, cx: &mut Cx) {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 46.0));
     paint_line(ui, pos2(rect.left() + 12.0, rect.top() + 13.0), "Lecture sur", body(13.0), SOFT, rect.width());
     let now = devices.remote.as_ref().map_or("Cet ordinateur", |device| &device.name);
-    paint_line(ui, pos2(rect.left() + 12.0, rect.top() + 32.0), now, strong(14.5), MUSIC, rect.width() - 20.0);
+    paint_line(ui, pos2(rect.left() + 12.0, rect.top() + 32.0), now, strong(14.5), music(), rect.width() - 20.0);
     menu_separator(ui);
     if devices.remote.is_some() && menu_item(ui, icons::LAPTOP, "Cet ordinateur", false) {
         cx.send(Command::UseDevice(None));

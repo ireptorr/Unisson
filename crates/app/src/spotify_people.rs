@@ -12,7 +12,7 @@ use crate::format::ago;
 use crate::icons;
 use crate::pages::Route;
 use crate::people::{PAD, section};
-use crate::theme::{PANEL, PEOPLE, QUICK, RAISED, SOFT, TEXT, body, mix, strong};
+use crate::theme::{PANEL, PEOPLE, quick, RAISED, SOFT, TEXT, body, mix, strong};
 use crate::widgets::{self, Tone, button, menu, menu_item, paint_line};
 
 const ROW: f32 = 60.0;
@@ -96,7 +96,7 @@ fn conversation(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, chat: &SpotifyChat
     let area = ui.interact(frame, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let spoken = if chat.unread { format!("Messages de {}, non lus", chat.name) } else { format!("Messages de {}", chat.name) };
     area.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
-    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), area.hovered(), QUICK);
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), area.hovered(), quick());
     if hover > 0.0 {
         ui.painter().rect_filled(frame, 12, mix(PANEL, RAISED, hover * 0.8));
     }
@@ -130,7 +130,7 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, friend: &SpotifyFriend) {
     let frame = rect.shrink2(vec2(8.0, 2.0));
     let area = ui.interact(frame, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     area.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Lire ce qu'écoute {}", friend.name)));
-    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), area.hovered(), QUICK);
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), area.hovered(), quick());
     if hover > 0.0 {
         ui.painter().rect_filled(frame, 12, mix(PANEL, RAISED, hover * 0.8));
     }

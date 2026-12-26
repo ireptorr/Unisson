@@ -1,24 +1,34 @@
 //! Les pages du milieu, et l'historique qui permet d'y revenir telles qu'on les a laissées.
 
+mod charts;
 mod chunks;
 mod collections;
+mod genres;
 mod home;
 mod jam;
 mod library;
 mod lyrics;
+mod mixes;
 mod person;
+mod profile;
+mod recents;
 mod releases;
 mod search;
 mod settings;
 mod shows;
 mod spotify_jam;
+mod stats;
 mod tops;
 pub mod welcome;
 
 use eframe::egui::{Frame, Id, Margin, ScrollArea, Ui, UiBuilder, vec2};
+use unisson_core::StartPage;
+use unisson_core::model::Kind;
 
 pub use self::chunks::Chunks;
+pub use self::home::liked_art;
 pub use self::lyrics::Lyrics;
+pub use self::search::{Target, target};
 use crate::cx::Cx;
 
 const FADE: f64 = 0.16;
@@ -28,6 +38,18 @@ const HISTORY: usize = 40;
 pub enum Route {
     Home,
     Library,
+    /// La bibliothèque, ouverte sur un genre d'éléments.
+    Shelf(Kind),
+    /// Le compte de l'utilisateur.
+    Profile,
+    /// Historique d'écoute.
+    Recents,
+    Stats,
+    Charts,
+    /// Playlists que Spotify compose pour ce compte.
+    Mixes,
+    /// Rang dans la liste des genres.
+    Genre(usize),
     Liked,
     /// Épisodes de podcast enregistrés.
     Episodes,
@@ -49,6 +71,12 @@ pub enum Route {
 enum View {
     Home(home::Home),
     Library(library::Library),
+    Profile(profile::Profile),
+    Recents(recents::Recents),
+    Stats(Box<stats::Stats>),
+    Charts(charts::Charts),
+    Mixes(mixes::Mixes),
+    Genre(genres::Genre),
     Liked(Box<collections::Liked>),
     Episodes(shows::Episodes),
     Search(Box<search::Search>),
@@ -77,6 +105,13 @@ impl Page {
         let view = match &route {
             Route::Home => View::Home(home::Home::new(cx)),
             Route::Library => View::Library(library::Library::default()),
+            Route::Shelf(kind) => View::Library(library::Library::on(*kind)),
+            Route::Profile => View::Profile(profile::Profile::new(cx)),
+            Route::Recents => View::Recents(recents::Recents::new(cx)),
+            Route::Stats => View::Stats(Box::default()),
+            Route::Charts => View::Charts(charts::Charts::new(cx)),
+            Route::Mixes => View::Mixes(mixes::Mixes::new(cx)),
+            Route::Genre(index) => View::Genre(genres::Genre::new(cx, *index)),
             Route::Liked => View::Liked(Box::new(collections::Liked::new(cx))),
             Route::Episodes => View::Episodes(shows::Episodes::default()),
             Route::Search => View::Search(Box::default()),
@@ -100,7 +135,7 @@ impl Page {
         let now = ui.input(|input| input.time);
         let since = now - *self.shown_at.get_or_insert(now);
         #[allow(clippy::cast_possible_truncation)]
-        let entry = 1.0 - (1.0 - (since / FADE).min(1.0) as f32).powi(3);
+        let entry = 1.0 - (1.0 - (since / if crate::theme::calm() { 0.001 } else { FADE }).min(1.0) as f32).powi(3);
         let area = ui.max_rect();
         let mut ui = ui.new_child(UiBuilder::new().max_rect(area.translate(vec2(0.0, 8.0 * (1.0 - entry)))).scope_id(self.id));
         ui.set_clip_rect(area.intersect(ui.clip_rect()));
@@ -115,6 +150,12 @@ impl Page {
             Frame::NONE.inner_margin(Margin { left: 28, right: 28, top: 12, bottom: 48 }).show(ui, |ui| match &mut self.view {
                 View::Home(view) => view.ui(ui, cx),
                 View::Library(view) => view.ui(ui, cx),
+                View::Profile(view) => view.ui(ui, cx),
+                View::Recents(view) => view.ui(ui, cx),
+                View::Stats(view) => view.ui(ui, cx),
+                View::Charts(view) => view.ui(ui, cx),
+                View::Mixes(view) => view.ui(ui, cx),
+                View::Genre(view) => view.ui(ui, cx),
                 View::Liked(view) => view.ui(ui, cx),
                 View::Episodes(view) => view.ui(ui, cx),
                 View::Search(view) => view.ui(ui, cx),
@@ -145,7 +186,12 @@ pub struct History {
 
 impl History {
     pub fn new(cx: &Cx) -> Self {
-        Self { pages: vec![Page::new(cx, Route::Home, 0)], current: 0, opened: 0 }
+        let first = match cx.state.session.preferences.start_page {
+            StartPage::Home => Route::Home,
+            StartPage::Library => Route::Library,
+            StartPage::Liked => Route::Liked,
+        };
+        Self { pages: vec![Page::new(cx, first, 0)], current: 0, opened: 0 }
     }
 
     pub fn current(&mut self) -> &mut Page {

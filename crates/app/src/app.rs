@@ -4,31 +4,41 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align2, Area, Context, DragAndDrop, Id, Key, Modifiers, Order, PointerButton, Rect, Role, TextEdit, Ui, UiBuilder,
-    UserAttentionType, Vec2, ViewportCommand, WidgetInfo, WindowLevel, pos2, vec2,
+    self, Align2, Area, Context, CursorIcon, DragAndDrop, Id, Key, Modifiers, Order, PointerButton, Popup, Pos2, Rect, Role, Sense,
+    StrokeKind, TextEdit, Ui, UiBuilder, UserAttentionType, Vec2, ViewportCommand, WidgetInfo, WindowLevel, pos2, vec2,
 };
-use unisson_core::{Command, Core, State};
+use unisson_core::model::Kind;
+use unisson_core::{Command, Core, Duplicates, State};
 
 use crate::bar::{self, Bar};
 use crate::cx::{Ask, Cx, Dragged, Mode};
 use crate::dialogs::Dialog;
 use crate::format::count;
+use crate::hearts::Hearts;
 use crate::icons;
+use crate::look::Look;
 use crate::pages::welcome::Welcome;
 use crate::pages::{History, Route};
 use crate::people::People;
-use crate::pictures::Pictures;
+use crate::pictures::{Pictures, Size};
 use crate::shelf::Shelf;
 use crate::side::{Panels, Side};
 use crate::sidebar::{self, Sidebar};
 use crate::stage::{self, Stage};
-use crate::theme::{self, GROUND, MUSIC, ON_MUSIC, PEOPLE, SOFT, TEXT, body, strong};
-use crate::widgets::{self, IconButton};
+use crate::theme::{self, GROUND, ON_MUSIC, PEOPLE, RAISED, SOFT, TEXT, body, music, strong};
+use crate::transport::Tint;
+use crate::widgets::{self, IconButton, menu, menu_item};
 
-const TOP: f32 = 62.0;
+const TOP: f32 = 64.0;
+/// Vide entre les colonnes.
+const GAP: f32 = 8.0;
 /// En dessous de cette largeur, la page étoufferait : la bibliothèque se réduit aux pochettes.
-const LEAST_PAGE: f32 = 480.0;
+const LEAST_PAGE: f32 = 470.0;
+const LIBRARY_WIDTHS: std::ops::RangeInclusive<f32> = 220.0..=480.0;
+const PANEL_WIDTHS: std::ops::RangeInclusive<f32> = 260.0..=460.0;
 const VOLUME_STEP: f32 = 0.05;
+/// Grossissements proposés.
+pub const ZOOMS: [f32; 7] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.6];
 const SEEK_STEP: Duration = Duration::from_secs(5);
 pub const LEAST_WINDOW: [f32; 2] = [940.0, 600.0];
 pub const USUAL_WINDOW: [f32; 2] = [1280.0, 800.0];
@@ -45,6 +55,11 @@ pub struct App {
     panels: Panels,
     side: Option<Side>,
     stage: Stage,
+    /// Teinte de la pochette en cours, qui déteint sur la fenêtre.
+    tint: Tint,
+    hearts: Hearts,
+    /// Colonne en train de changer de largeur.
+    resized: Option<(Edge, f32)>,
     mode: Mode,
     /// Taille à retrouver en quittant le mini-lecteur.
     window: Option<Vec2>,
@@ -65,6 +80,7 @@ struct Seen {
     reading: Option<String>,
     /// Playlist neuve déjà ouverte.
     created: Option<String>,
+    duplicates: Option<Arc<Duplicates>>,
     /// Mise à jour déjà annoncée.
     update: Option<String>,
 }
@@ -72,6 +88,8 @@ struct Seen {
 impl App {
     pub fn new(ctx: &Context, core: Core) -> Self {
         theme::install(ctx);
+        // Unisson retient lui-même le grossissement choisi.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
         Self {
             core,
             pictures: Pictures::default(),
@@ -83,6 +101,9 @@ impl App {
             panels: Panels::default(),
             side: Some(Side::People),
             stage: Stage::default(),
+            tint: Tint::default(),
+            hearts: Hearts::default(),
+            resized: None,
             mode: Mode::Window,
             window: None,
             started: false,
@@ -154,12 +175,19 @@ impl App {
         let ctx = ui.ctx().clone();
         let state = self.core.state();
         self.tell_system(&ctx, &state);
+        let preferences = &state.session.preferences;
         if !std::mem::replace(&mut self.started, true) {
             restore_size(&ctx);
+            if preferences.start_minimized && logged_in(&state) {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        }
+        let zoom = preferences.zoom.clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1]);
+        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
         }
         self.pictures.begin_frame();
-        ui.painter().rect_filled(ui.max_rect(), 0, GROUND);
-        let logged_in = state.session.logged_in;
+        let logged_in = logged_in(&state);
         if !logged_in {
             // Le compte suivant ne doit rien voir de celui-ci.
             (self.shelf, self.history, self.dialog) = (None, None, None);
@@ -171,18 +199,33 @@ impl App {
         if logged_in {
             shelf.poll(&self.core, state.library);
         }
+        let hearts = std::mem::take(&mut self.hearts);
         let mut cx = Cx {
             core: &self.core,
             state: Arc::clone(&state),
             pictures: &mut self.pictures,
             shelf: &shelf,
+            hearts: &hearts,
             side: self.side,
+            look: Look::new(ui.max_rect(), None),
             asks: Vec::new(),
         };
+        let tone = self.tint.follow(ui, &mut cx, GROUND, 1.0);
+        let tone = (logged_in && tone != GROUND).then_some(tone);
+        let preferences = &state.session.preferences;
+        theme::choose(theme::accent_color(preferences.accent, tone), preferences.reduced_motion);
+        cx.look = Look::new(ui.max_rect(), tone.filter(|_| preferences.ambience));
+        cx.look.paint(ui);
 
         crate::update::announce(&cx, &mut self.seen.update);
         if logged_in {
             let history = self.history.get_or_insert_with(|| History::new(&cx));
+            if let Some(duplicates) = &state.duplicates
+                && self.seen.duplicates.as_ref().is_none_or(|seen| !Arc::ptr_eq(seen, duplicates))
+            {
+                self.seen.duplicates = Some(Arc::clone(duplicates));
+                cx.open(Dialog::Duplicates(Arc::clone(duplicates)));
+            }
             let created = state.created.as_ref().map(|playlist| playlist.id.clone());
             if created != self.seen.created {
                 self.seen.created.clone_from(&created);
@@ -195,7 +238,7 @@ impl App {
                 Mode::Window => {
                     let parts =
                         Parts { sidebar: &mut self.sidebar, bar: &mut self.bar, people: &mut self.people, panels: &mut self.panels };
-                    shell(ui, &mut cx, history, parts);
+                    shell(ui, &mut cx, history, parts, &mut self.resized);
                 }
                 Mode::Mini => self.stage.mini(ui, &mut cx),
                 Mode::FullScreen => self.stage.full(ui, &mut cx),
@@ -261,6 +304,8 @@ impl App {
             shelf.retry();
         }
         if logged_in {
+            hearts.poll(&ctx, &self.core);
+            self.hearts = hearts;
             self.shelf = Some(shelf);
         }
         if let Some(mode) = mode {
@@ -314,68 +359,128 @@ struct Parts<'a> {
     panels: &'a mut Panels,
 }
 
-fn shell(ui: &mut Ui, cx: &mut Cx, history: &mut History, parts: Parts) {
+fn logged_in(state: &State) -> bool {
+    state.session.logged_in
+}
+
+/// Bord que l'on tire pour changer la largeur d'une colonne.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Library,
+    Panel,
+}
+
+fn shell(ui: &mut Ui, cx: &mut Cx, history: &mut History, parts: Parts, resized: &mut Option<(Edge, f32)>) {
     let window = ui.max_rect();
-    let area = window.with_max_y(window.bottom() - bar::HEIGHT);
-    let right_width = if cx.side.is_some() { (area.width() * 0.23).clamp(256.0, 340.0).round() } else { 0.0 };
-    let wide = (area.width() * 0.21).clamp(248.0, 330.0).round();
-    let forced = area.width() - right_width - wide < LEAST_PAGE;
-    let left_width = if forced || cx.state.session.preferences.narrow_library { sidebar::NARROW } else { wide };
+    let area = Rect::from_min_max(window.min + vec2(GAP, TOP), window.max - vec2(GAP, bar::HEIGHT));
+    let preferences = cx.state.session.preferences.clone();
+    let held = |edge: Edge| resized.filter(|(held, _)| *held == edge).map(|(_, width)| width);
+    let usual = (area.width() * 0.23).clamp(270.0, 340.0);
+    let panel_width = held(Edge::Panel).or(preferences.panel_width).unwrap_or(usual);
+    // Le panneau cède le premier quand la fenêtre rétrécit.
+    let room = area.width() - LEAST_PAGE - 2.0 * GAP;
+    let right_width = if cx.side.is_some() { panel_width.min(room - sidebar::NARROW).max(*PANEL_WIDTHS.start()).round() } else { -GAP };
+    let usual = (area.width() * 0.22).clamp(256.0, 340.0);
+    let wide = held(Edge::Library).or(preferences.library_width).unwrap_or(usual).round();
+    let wide = if room - right_width >= *LIBRARY_WIDTHS.start() { wide.min(room - right_width) } else { wide };
+    let forced = room - right_width < wide;
+    let narrow = forced || held(Edge::Library).map_or(preferences.narrow_library, |width| width < 150.0);
+    let left_width = if narrow { sidebar::NARROW } else { wide.max(*LIBRARY_WIDTHS.start()) };
     let (left, right) = (area.left() + left_width, area.right() - right_width);
+
+    let look = cx.look;
     let column = |ui: &mut Ui, rect: Rect, salt: &str| {
+        ui.painter().rect_filled(rect, crate::look::RADIUS, look.panel);
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(salt));
         child.set_clip_rect(rect);
         child
     };
     let route = history.current().route.clone();
-    parts.sidebar.ui(&mut column(ui, area.with_max_x(left), "bibliothèque"), cx, &route, forced);
-    let middle = Rect::from_min_max(pos2(left, area.top()), pos2(right, area.bottom()));
-    let page = middle.with_min_y(middle.top() + TOP);
+    let library = area.with_max_x(left);
+    parts.sidebar.ui(&mut column(ui, library, "bibliothèque"), cx, &route, forced);
+    let page = Rect::from_min_max(pos2(left + GAP, area.top()), pos2(right - GAP, area.bottom()));
     history.current().ui(&mut column(ui, page, "page"), cx);
-    top_bar(&mut column(ui, middle.with_max_y(page.top()), "barre"), cx, history);
     let panel = area.with_min_x(right);
     match cx.side {
         Some(Side::People) => parts.people.ui(&mut column(ui, panel, "gens"), cx),
         Some(side) => parts.panels.ui(&mut column(ui, panel, "panneau"), cx, side),
         None => {}
     }
-    parts.bar.ui(&mut column(ui, window.with_min_y(area.bottom()), "lecteur"), cx, route == Route::Lyrics);
+    for rect in [Some(library), Some(page), cx.side.map(|_| panel)].into_iter().flatten() {
+        look.round(ui, rect);
+    }
+    let free = |ui: &mut Ui, rect: Rect, salt: &str| ui.new_child(UiBuilder::new().max_rect(rect).id_salt(salt));
+    top_bar(&mut free(ui, window.with_max_y(area.top()), "barre"), cx, history);
+    parts.bar.ui(&mut free(ui, window.with_min_y(area.bottom()), "lecteur"), cx, route == Route::Lyrics);
+
+    if !forced {
+        resize(ui, cx, resized, Edge::Library, area.with_min_x(left).with_max_x(left + GAP), |pointer| pointer - area.left() - GAP / 2.0);
+    }
+    if cx.side.is_some() {
+        resize(ui, cx, resized, Edge::Panel, area.with_min_x(right - GAP).with_max_x(right), |pointer| area.right() - pointer - GAP / 2.0);
+    }
+}
+
+fn resize(ui: &Ui, cx: &Cx, resized: &mut Option<(Edge, f32)>, edge: Edge, grip: Rect, width: impl Fn(f32) -> f32) {
+    let (label, widths) = match edge {
+        Edge::Library => ("Largeur de la bibliothèque", LIBRARY_WIDTHS),
+        Edge::Panel => ("Largeur du panneau", PANEL_WIDTHS),
+    };
+    let id = Id::unique(label);
+    let response = ui.interact(grip, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+    let lit = ui.ctx().animate_bool_with_time(id.with("survol"), response.hovered() || response.dragged(), theme::quick());
+    if lit > 0.0 {
+        let line = Rect::from_center_size(grip.center(), vec2(2.0, grip.height() - 24.0));
+        ui.painter().rect_filled(line, 1, TEXT.gamma_multiply(0.45 * lit));
+    }
+    if response.double_clicked() {
+        // Retour à la largeur d'origine.
+        return cx.prefer(|preferences| match edge {
+            Edge::Library => (preferences.library_width, preferences.narrow_library) = (None, false),
+            Edge::Panel => preferences.panel_width = None,
+        });
+    }
+    if let Some(pointer) = response.interact_pointer_pos().filter(|_| response.dragged()) {
+        let wanted = width(pointer.x);
+        let least = if edge == Edge::Library { 0.0 } else { *widths.start() };
+        *resized = Some((edge, wanted.clamp(least, *widths.end())));
+    }
+    if response.drag_stopped()
+        && let Some((_, width)) = resized.take()
+    {
+        cx.prefer(|preferences| match edge {
+            Edge::Library if width < 150.0 => preferences.narrow_library = true,
+            Edge::Library => (preferences.library_width, preferences.narrow_library) = (Some(width.max(*widths.start())), false),
+            Edge::Panel => preferences.panel_width = Some(width),
+        });
+    }
 }
 
 fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
     let area = ui.max_rect();
-    let y = area.center().y + 2.0;
+    let y = area.center().y;
     let id = ui.scope_id();
-    if IconButton::new(icons::ARROW_LEFT, "Page précédente")
+    let route = history.current().route.clone();
+    if IconButton::new(icons::CHEVRON_LEFT, "Page précédente")
+        .size(24.0)
         .enabled(history.can_go_back())
         .show(ui, pos2(area.left() + 34.0, y), id.with("retour"))
         .clicked()
     {
         cx.asks.push(Ask::Back);
     }
-    if IconButton::new(icons::ARROW_RIGHT, "Page suivante")
+    if IconButton::new(icons::CHEVRON_RIGHT, "Page suivante")
+        .size(24.0)
         .enabled(history.can_go_forward())
-        .show(ui, pos2(area.left() + 68.0, y), id.with("suite"))
+        .show(ui, pos2(area.left() + 70.0, y), id.with("suite"))
         .clicked()
     {
         cx.asks.push(Ask::Forward);
     }
-    let home = history.current().route == Route::Home;
-    if IconButton::new(icons::HOUSE, "Accueil")
-        .size(20.0)
-        .lit(home, TEXT)
-        .show(ui, pos2(area.left() + 108.0, y), id.with("accueil"))
-        .clicked()
-    {
-        cx.go(Route::Home);
-    }
 
-    let mut x = area.right() - 34.0;
-    let settings = history.current().route == Route::Settings;
-    if IconButton::new(icons::SETTINGS, "Réglages").lit(settings, MUSIC).show(ui, pos2(x, y), id.with("reglages")).clicked() {
-        cx.go(Route::Settings);
-    }
-    x -= 36.0;
+    let mut x = area.right() - 36.0;
+    account(ui, cx, pos2(x, y), id.with("compte"));
+    x -= 44.0;
     let people = cx.side == Some(Side::People);
     let friends = pos2(x, y);
     if IconButton::new(icons::USERS_ROUND, "Amis").size(20.0).lit(people, PEOPLE).show(ui, friends, id.with("amis")).clicked() {
@@ -388,21 +493,81 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
         ui.painter().circle_filled(dot, 8.5, PEOPLE);
         ui.painter().text(dot, Align2::CENTER_CENTER, waiting.min(9), strong(11.0), ON_MUSIC);
     }
-    x -= 36.0;
+    x -= 38.0;
     let jam = cx.state.social.jam.is_some() || cx.state.spotify_jam.room.is_some();
-    let on = jam || history.current().route == Route::Jam;
+    let on = jam || route == Route::Jam;
     if IconButton::new(icons::HEADPHONES, "Jam").size(20.0).lit(on, PEOPLE).show(ui, pos2(x, y), id.with("jam")).clicked() {
         cx.go(Route::Jam);
     }
-
-    x -= 22.0;
+    x -= 38.0;
+    let news = route == Route::Releases;
+    if IconButton::new(icons::BELL, "Quoi de neuf").size(20.0).lit(news, music()).show(ui, pos2(x, y), id.with("nouveautés")).clicked() {
+        cx.go(Route::Releases);
+    }
+    x -= 24.0;
     x -= crate::update::restart_button(ui, cx, x, y);
 
-    let (start, end) = (area.left() + 136.0, x - 6.0);
-    let width = (end - start).min(460.0);
-    // Au milieu quand la place le permet, comme on s'attend à la trouver.
-    let left = (area.center().x - width / 2.0).clamp(start, end - width);
-    search_field(ui, cx, history, Rect::from_min_size(pos2(left, y - 19.0), vec2(width, 38.0)));
+    // Accueil et recherche au milieu de la fenêtre, tant que la place le permet.
+    const HOME: f32 = 48.0;
+    let (start, end) = (area.left() + 100.0, x - 6.0);
+    let width = (end - start).min(530.0);
+    let left = (area.center().x - width / 2.0).clamp(start, (end - width).max(start));
+    home_button(ui, cx, pos2(left + HOME / 2.0, y), id.with("accueil"), route == Route::Home);
+    search_field(ui, cx, history, Rect::from_min_max(pos2(left + HOME + 8.0, y - 23.0), pos2(left + width, y + 23.0)));
+}
+
+fn home_button(ui: &Ui, cx: &mut Cx, center: Pos2, id: Id, on: bool) {
+    let response = ui.interact(Rect::from_center_size(center, vec2(46.0, 46.0)), id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Accueil"));
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), response.hovered(), theme::quick());
+    ui.painter().circle_filled(center, 23.0 + hover, theme::mix(RAISED, theme::LINE, hover));
+    widgets::paint_icon(ui, center, icons::HOUSE, 21.0, if on { TEXT } else { theme::mix(SOFT, TEXT, hover) });
+    widgets::focus_ring(ui, &response, response.rect, 23);
+    if response.on_hover_text("Accueil").clicked() {
+        cx.go(Route::Home);
+    }
+}
+
+/// Portrait du compte et son menu.
+fn account(ui: &mut Ui, cx: &mut Cx, center: Pos2, id: Id) {
+    let rect = Rect::from_center_size(center, vec2(40.0, 40.0));
+    let response = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Compte"));
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), response.hovered(), theme::quick());
+    ui.painter().circle_filled(center, 21.0 + hover, theme::mix(RAISED, theme::LINE, hover));
+    let me = cx.shelf.me();
+    let (name, image) = me.as_ref().map_or(("", None), |me| (me.name.as_str(), me.image.as_deref()));
+    widgets::portrait(ui, cx, Rect::from_center_size(center, vec2(32.0, 32.0)), image, name, Size::Small);
+    widgets::focus_ring(ui, &response, rect, 20);
+    menu(Popup::menu(&response), |ui| {
+        if !name.is_empty() {
+            let (_, line) = ui.allocate_space(vec2(ui.available_width(), 30.0));
+            widgets::paint_line(ui, pos2(line.left() + 12.0, line.center().y), name, strong(14.5), TEXT, line.width() - 20.0);
+        }
+        for (icon, text, route) in [
+            (icons::USER_ROUND, "Profil", Route::Profile),
+            (icons::HISTORY, "Écoutés récemment", Route::Recents),
+            (icons::CHART_COLUMN, "Tes statistiques", Route::Stats),
+        ] {
+            if menu_item(ui, icon, text, false) {
+                cx.go(route);
+            }
+        }
+        widgets::menu_separator(ui);
+        if menu_item(ui, icons::MINI, "Mini-lecteur", false) {
+            cx.asks.push(Ask::Mode(Mode::Mini));
+        }
+        if menu_item(ui, icons::KEYBOARD, "Raccourcis clavier", false) {
+            cx.open(Dialog::Shortcuts);
+        }
+        if menu_item(ui, icons::SETTINGS, "Réglages", false) {
+            cx.go(Route::Settings);
+        }
+        widgets::menu_separator(ui);
+        if menu_item(ui, icons::LOG_OUT, "Se déconnecter", false) {
+            cx.send(Command::Logout);
+        }
+    });
 }
 
 /// Les titres tenus à la souris suivent le pointeur.
@@ -416,7 +581,7 @@ fn dragged(ctx: &Context) {
     Area::new(Id::unique("déplacement")).order(Order::Tooltip).interactable(false).fixed_pos(pointer + vec2(14.0, 10.0)).show(ctx, |ui| {
         let galley = widgets::line(ui, &text, strong(13.5), ON_MUSIC, 220.0);
         let (_, rect) = ui.allocate_space(galley.size() + vec2(24.0, 14.0));
-        ui.painter().rect_filled(rect, 14, MUSIC);
+        ui.painter().rect_filled(rect, 14, music());
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ON_MUSIC);
     });
 }
@@ -428,24 +593,34 @@ fn search_id() -> Id {
 fn search_field(ui: &mut Ui, cx: &mut Cx, history: &mut History, rect: Rect) {
     let id = search_id();
     let focused = ui.memory(|memory| memory.has_focus(id));
-    widgets::field_frame(ui, rect, focused, 18);
-    widgets::paint_icon(ui, pos2(rect.left() + 20.0, rect.center().y), icons::SEARCH, 15.0, if focused { TEXT } else { SOFT });
+    let stroke = if focused { egui::Stroke::new(2.0, TEXT) } else { egui::Stroke::NONE };
+    ui.painter().rect(rect, 23, if focused || ui.rect_contains_pointer(rect) { theme::LINE } else { RAISED }, stroke, StrokeKind::Inside);
+    widgets::paint_icon(ui, pos2(rect.left() + 25.0, rect.center().y), icons::SEARCH, 19.0, if focused { TEXT } else { SOFT });
+    let browse = pos2(rect.right() - 25.0, rect.center().y);
+    let line = Rect::from_center_size(pos2(rect.right() - 50.0, rect.center().y), vec2(1.0, 24.0));
+    ui.painter().rect_filled(line, 0, SOFT.gamma_multiply(0.4));
     let mut fallback = String::new();
     let searching = history.current().route == Route::Search;
     let text = history.current().search_text().unwrap_or(&mut fallback);
     let edit = TextEdit::singleline(text)
         .id(id)
         .frame(egui::Frame::NONE)
-        .font(body(14.0))
+        .font(body(15.0))
         .desired_width(f32::INFINITY)
         .align(egui::Align2::LEFT_CENTER)
         .hint_text(egui::RichText::new("Que veux-tu écouter ?").color(SOFT.gamma_multiply(0.8)));
-    let response = ui.put(Rect::from_min_max(pos2(rect.left() + 36.0, rect.top() + 4.0), rect.max - vec2(14.0, 4.0)), edit);
+    let response = ui.put(Rect::from_min_max(pos2(rect.left() + 44.0, rect.top() + 4.0), rect.max - vec2(58.0, 4.0)), edit);
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::TextInput, true, "Rechercher");
         info.current_text_value = Some(text.clone());
         info
     });
+    let clear = searching && !text.is_empty();
+    let (icon, label) = if clear { (icons::X, "Effacer la recherche") } else { (icons::COMPASS, "Parcourir") };
+    if IconButton::new(icon, label).size(19.0).lit(searching && !clear, TEXT).show(ui, browse, id.with("parcourir")).clicked() {
+        text.clear();
+        cx.go(Route::Search);
+    }
     // Ouvrir la page au premier clic évite de perdre la première lettre tapée.
     if response.has_focus() && !searching {
         cx.go(Route::Search);
@@ -462,8 +637,38 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, bar: &mut Bar, in_thread: bool, mode: M
     if pressed(Modifiers::COMMAND, Key::M) {
         cx.asks.push(switch(Mode::Mini));
     }
+    let zoom = cx.state.session.preferences.zoom;
+    let bigger = pressed(Modifiers::COMMAND, Key::Plus) || pressed(Modifiers::COMMAND, Key::Equals);
+    for (on, wanted) in [
+        (bigger, ZOOMS.into_iter().find(|step| *step > zoom + 0.01)),
+        (pressed(Modifiers::COMMAND, Key::Minus), ZOOMS.into_iter().rev().find(|step| *step < zoom - 0.01)),
+        (pressed(Modifiers::COMMAND, Key::Num0), Some(1.0)),
+    ] {
+        if let Some(wanted) = wanted.filter(|_| on) {
+            cx.prefer(|preferences| preferences.zoom = wanted);
+        }
+    }
     if mode == Mode::Window {
-        if pressed(Modifiers::COMMAND, Key::K) || pressed(Modifiers::COMMAND, Key::F) || pressed(Modifiers::COMMAND, Key::L) {
+        // Les plus précis d'abord : egui tolère une touche Maj en trop.
+        let playing = cx.state.player.track.clone();
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::A)
+            && let Some(id) = playing.as_ref().and_then(|track| track.artists.first()?.id.clone())
+        {
+            cx.go(Route::Artist(id));
+        }
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::B)
+            && let Some(id) = playing.as_ref().and_then(|track| track.album.as_ref()?.id.clone())
+        {
+            cx.go(Route::Album(id));
+        }
+        if pressed(Modifiers::COMMAND, Key::K) {
+            cx.open(Dialog::palette());
+        }
+        if pressed(Modifiers::COMMAND, Key::F) {
+            // La page l'ouvre si elle a une liste à filtrer.
+            crate::tracks::ask_filter(ctx);
+        }
+        if pressed(Modifiers::COMMAND, Key::L) || crate::tracks::filter_unused(ctx) {
             cx.go(Route::Search);
             ctx.memory_mut(|memory| memory.request_focus(search_id()));
         }
@@ -474,11 +679,37 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, bar: &mut Bar, in_thread: bool, mode: M
         if pressed(Modifiers::ALT, Key::ArrowRight) || clicked(PointerButton::Extra2) {
             cx.asks.push(Ask::Forward);
         }
+        for (key, route) in [
+            (Key::H, Route::Home),
+            (Key::Num0, Route::Library),
+            (Key::Num1, Route::Shelf(Kind::Playlist)),
+            (Key::Num2, Route::Shelf(Kind::Show)),
+            (Key::Num3, Route::Shelf(Kind::Artist)),
+            (Key::Num4, Route::Shelf(Kind::Album)),
+            (Key::Num5, Route::Shelf(Kind::Book)),
+            (Key::S, Route::Liked),
+            (Key::M, Route::Mixes),
+            (Key::N, Route::Releases),
+            (Key::C, Route::Charts),
+        ] {
+            if pressed(LIKE, key) {
+                cx.go(route);
+            }
+        }
         if pressed(LIKE, Key::Q) {
             cx.asks.push(Ask::Side(Side::Queue));
         }
-        if pressed(LIKE, Key::H) {
-            cx.go(Route::Home);
+        if pressed(LIKE, Key::R) || pressed(LIKE, Key::J) {
+            cx.asks.push(Ask::Side(Side::Playing));
+        }
+        if pressed(LIKE, Key::L) || pressed(Modifiers::COMMAND, Key::B) {
+            cx.prefer(|preferences| preferences.narrow_library = !preferences.narrow_library);
+        }
+        if pressed(LIKE, Key::F6) {
+            cx.send(Command::Logout);
+        }
+        if pressed(Modifiers::COMMAND, Key::Comma) {
+            cx.go(Route::Settings);
         }
         if pressed(Modifiers::COMMAND, Key::N) {
             cx.open(Dialog::NewPlaylist(String::new()));

@@ -14,7 +14,7 @@ use crate::dialogs::Dialog;
 use crate::format::{count, iso_date, long_duration};
 use crate::icons;
 use crate::side::{about, facts};
-use crate::theme::{MUSIC, ON_MUSIC, SOFT, body, strong};
+use crate::theme::{music, ON_MUSIC, SOFT, body, strong};
 use crate::tracks::{Change, List, Origin, ROW, Table, artist_routes, list, reorder};
 use crate::widgets::{self, Tone, button, chip, empty, heading, loaded, menu, menu_item, menu_separator, round_button, soft};
 
@@ -194,7 +194,7 @@ impl Playlist {
                     copy_to_playlist(ui, cx, &tracks.items);
                     menu_separator(ui);
                 });
-                table.tools(ui);
+                table.tools(ui, cx);
             },
         );
         if !playlist.description.trim().is_empty() {
@@ -255,7 +255,7 @@ impl Liked {
         let load = |at| -> Remote<Page<Track>> { core.fetch(move |api| async move { api.liked(at).await }) };
         ui.horizontal(|ui| {
             let (_, art) = ui.allocate_space(vec2(120.0, 120.0));
-            ui.painter().rect_filled(art, 16, MUSIC);
+            ui.painter().rect_filled(art, 16, music());
             widgets::paint_icon(ui, art.center(), icons::HEART_FILLED, 48.0, ON_MUSIC);
             ui.add_space(14.0);
             ui.vertical(|ui| {
@@ -264,7 +264,7 @@ impl Liked {
                 soft(ui, &if self.tracks.ready() { count(self.tracks.total, "titre") } else { String::new() });
                 ui.horizontal(|ui| {
                     play_buttons(ui, cx, &self.tracks.items, None);
-                    self.table.tools(ui);
+                    self.table.tools(ui, cx);
                 });
             });
         });
@@ -438,6 +438,7 @@ impl Artist {
                     origin: Origin::Elsewhere,
                     sortable: false,
                     revision: shown as u64,
+                    notes: None,
                 };
                 tracks_shown.show(ui, cx);
                 if tracks.len() > POPULAR && button(ui, if *all_popular { "Voir moins" } else { "Voir plus" }, Tone::Quiet).clicked() {

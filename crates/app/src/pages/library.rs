@@ -3,7 +3,7 @@ use unisson_core::model::Kind;
 
 use crate::cards::cards;
 use crate::cx::{Ask, Cx};
-use crate::theme::{LINE, MUSIC, SOFT, TEXT, mix, strong};
+use crate::theme::{LINE, music, SOFT, TEXT, mix, strong};
 use crate::widgets::{empty, failed, page_title, skeleton};
 
 const TABS: [(Kind, &str, &str); 5] = [
@@ -21,6 +21,10 @@ pub struct Library {
 }
 
 impl Library {
+    pub fn on(kind: Kind) -> Self {
+        Self { tab: TABS.iter().position(|(known, ..)| *known == kind).unwrap_or(0) }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         page_title(ui, "Ta bibliothèque");
         tabs(ui, &mut self.tab, &TABS.map(|(_, label, _)| label));
@@ -58,7 +62,7 @@ pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) {
             ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, mix(SOFT, TEXT, lit));
             if line > 0.0 {
                 let half = rect.width() / 2.0 * line;
-                ui.painter().hline(rect.center().x - half..=rect.center().x + half, rect.bottom(), Stroke::new(2.5, MUSIC));
+                ui.painter().hline(rect.center().x - half..=rect.center().x + half, rect.bottom(), Stroke::new(2.5, music()));
             }
             if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 *current = index;
