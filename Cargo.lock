@@ -4796,7 +4796,6 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core 0.6.4",
- "sha2 0.10.9",
  "signature",
  "spki",
  "subtle",
@@ -5688,18 +5687,16 @@ dependencies = [
 
 [[package]]
 name = "testkit"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
- "base64 0.22.1",
  "futures-util",
  "image",
- "rsa",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-tungstenite 0.28.0",
  "unisson-core",
- "unisson-release",
  "unisson-server",
  "zip",
 ]
@@ -6202,7 +6199,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "unisson"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6222,7 +6219,7 @@ dependencies = [
 
 [[package]]
 name = "unisson-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -6244,34 +6241,21 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "tracing",
  "unisson-protocol",
- "unisson-release",
  "url",
  "zip",
 ]
 
 [[package]]
 name = "unisson-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "unisson-release"
-version = "0.3.0"
-dependencies = [
- "base64 0.22.1",
- "rsa",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.24",
 ]
 
 [[package]]
 name = "unisson-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -6288,7 +6272,7 @@ dependencies = [
 
 [[package]]
 name = "unisson-social"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -6305,7 +6289,7 @@ dependencies = [
 
 [[package]]
 name = "unisson-windows"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "raw-window-handle",
  "windows 0.62.2",
@@ -6314,15 +6298,13 @@ dependencies = [
 
 [[package]]
 name = "unisson-worker"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "futures-util",
- "serde",
  "serde_json",
  "tokio",
  "tracing",
  "unisson-protocol",
- "unisson-release",
  "unisson-social",
  "worker",
 ]

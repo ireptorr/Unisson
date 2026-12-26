@@ -2,7 +2,7 @@ name: Vérifications
 
 on:
   push:
-    branches: [main, claude/mise-a-jour]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -24,7 +24,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  # Depuis Linux : plus rapide que sur une machine Windows, et deux fois moins cher en minutes GitHub.
+  # Depuis Linux : plus rapide que sur une machine Windows.
   windows:
     runs-on: ubuntu-latest
     env:
@@ -40,49 +40,30 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Unisson-windows
-          path: target/livraison/Unisson-windows.zip
+          path: |
+            target/livraison/Unisson-windows.zip
+            target/livraison/version.json
           retention-days: 7
 
-  # Une version n'est publiée que si son numéro, dans Cargo.toml, est nouveau.
+  # Une version n'est publiée que si son numéro, dans Cargo.toml, est nouveau. Chaque Unisson la trouve alors seul.
   publication:
     needs: [tests, windows]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      id-token: write
+      contents: write
     env:
-      UNISSON_SERVER: https://unisson.rightful-price.workers.dev
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: f298c3b726f4745b5922b3bc93ae2619
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - id: version
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          online=$(curl -sS "$UNISSON_SERVER/version" | jq -r '.version' 2>/dev/null || true)
-          echo "Cette version : $version. En ligne : ${online:-aucune}."
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::warning::Pas de publication : le secret CLOUDFLARE_API_TOKEN manque."
-          elif [ "$version" != "$online" ]; then
-            echo "new=$version" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.version.outputs.new
-        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
-      - if: steps.version.outputs.new
-        uses: Swatinem/rust-cache@v2
-      - name: Mettre à jour le serveur
-        if: steps.version.outputs.new
-        working-directory: crates/worker
-        run: |
-          command -v worker-build || cargo install --locked worker-build@^0.10
-          npx --yes wrangler@4 deploy
-      - if: steps.version.outputs.new
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: Unisson-windows
-      - name: Publier
-        if: steps.version.outputs.new
-        env:
-          VERSION: ${{ steps.version.outputs.new }}
-        run: packaging/publier.sh Unisson-windows.zip "$VERSION"
+      - run: |
+          version=$(jq -r .version version.json)
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "Unisson $version est déjà publié."
+          else
+            gh release create "v$version" Unisson-windows.zip version.json \
+              --target "$GITHUB_SHA" --title "Unisson $version" --notes-file packaging/LISEZ-MOI.txt
+          fi

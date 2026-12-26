@@ -10,17 +10,9 @@ command = "worker-build --release"
 name = "SOCIAL"
 class_name = "Social"
 
-[[durable_objects.bindings]]
-name = "RELEASES"
-class_name = "Releases"
-
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Social"]
-
-[[migrations]]
-tag = "v2"
-new_sqlite_classes = ["Releases"]
 
 [observability]
 enabled = true

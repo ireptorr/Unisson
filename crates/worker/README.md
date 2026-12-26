@@ -21,11 +21,7 @@ Vérifier : `https://unisson.….workers.dev/health` répond.
 
 ## Mettre à jour
 
-GitHub s'en charge à chaque nouvelle version de l'application (voir le [README](../../README.md#publier-une-version)). À la main : `wrangler deploy` à nouveau. Les comptes et les messages restent. Les connexions se coupent un instant, et les applications reviennent d'elles-mêmes.
-
-## Les versions de l'application
-
-Un second objet durable, `Releases`, garde la dernière version Windows : `/version` la décrit, `/Unisson-windows.zip` la télécharge. Seul GitHub Actions, depuis la branche `main` de ce dépôt, peut en publier une. Il n'y a pas de mot de passe : GitHub signe la publication, le serveur vérifie la signature, et chaque application la revérifie avant d'installer.
+`wrangler deploy` à nouveau. Les comptes et les messages restent. Les connexions se coupent un instant, et les applications reviennent d'elles-mêmes.
 
 ## Essayer sans rien publier
 
