@@ -51,7 +51,7 @@ use crate::spotify::Auth;
 pub use crate::spotify::model;
 pub use crate::spotify::{Api, RepeatMode};
 pub use crate::spotify_jam::{
-    Ask as SpotifyJamAsk, Friends as SpotifyFriends, Member, Room, SpotifyFriend, SpotifyJam, Step as SpotifyJamStep,
+    Ask as SpotifyJamAsk, Friends as SpotifyFriends, Member, Room, SpotifyFriend, SpotifyJam, SpotifyProfile, Step as SpotifyJamStep,
 };
 pub use crate::state::{Conversation, Devices, Notice, Session, Sleep, Social, State, Thread, from_shared, shareable};
 pub use crate::texts::Failure;
@@ -143,6 +143,7 @@ pub struct Core {
     inputs: mpsc::UnboundedSender<Input>,
     state: watch::Receiver<Arc<State>>,
     api: Arc<Api>,
+    profiles: mpsc::UnboundedSender<spotify_jam::ProfileAsk>,
     lyrics: Arc<Lyrics>,
     http: reqwest::Client,
     /// Origine de confiance pour les images, en plus de `https` : un faux Spotify pendant les tests.
@@ -186,7 +187,7 @@ impl Core {
         let link = Link::start(http.clone(), Arc::clone(&auth), Arc::clone(&secrets), Arc::clone(&settings), inputs.clone());
         let key = random::secret();
         let jam_auth = Arc::new(spotify_jam::auth(http.clone(), Arc::clone(&secrets), config.spotify_accounts, &origin));
-        let jams = spotify_jam::start(Arc::clone(&jam_auth), http.clone(), config.spotify_jams, inputs.clone());
+        let (jams, profiles) = spotify_jam::start(Arc::clone(&jam_auth), http.clone(), config.spotify_jams, inputs.clone());
 
         let conductor =
             Conductor::new(Arc::clone(&auth), Arc::clone(&api), link, jams, settings, inputs.clone(), Arc::clone(&wake), config.browser);
@@ -200,6 +201,7 @@ impl Core {
             inputs,
             state,
             api,
+            profiles,
             lyrics: Arc::new(Lyrics::new(http.clone(), config.lyrics_api)),
             spotify_api: config.spotify_api,
             http,
@@ -247,6 +249,13 @@ impl Core {
     {
         let load = load(Arc::clone(&self.api));
         self.background(async move { load.await.map_err(Failure::from) })
+    }
+
+    /// Le profil d'un ami Spotify, lu avec la connexion des Jams.
+    pub fn spotify_profile(&self, id: &str) -> Remote<SpotifyProfile> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let _ = self.profiles.send((id.to_owned(), reply));
+        self.background(async move { answer.await.unwrap_or(Err(spotify::Error::LoggedOut)).map_err(Failure::from) })
     }
 
     pub fn lyrics(&self, wanted: Wanted) -> Remote<Vec<Line>> {

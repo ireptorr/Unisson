@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use librespot_core::SessionConfig;
 use serde::Deserialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
 
 use crate::conductor::Input;
@@ -26,13 +26,15 @@ use crate::secrets::Secrets;
 use crate::spotify::{Auth, Error, Result};
 use crate::texts::Failure;
 use door::Door;
-pub use friends::{Friends, SpotifyFriend};
+pub use friends::{Friends, SpotifyFriend, SpotifyProfile};
 
 /// Assez pour voir arriver quelqu'un, sans harceler Spotify.
 const REFRESH: Duration = Duration::from_secs(12);
 const REFRESH_FRIENDS: Duration = Duration::from_secs(60);
 /// Au-delà, le panneau ne sert plus et chaque nom coûte une demande.
 const MOST_FRIENDS: usize = 50;
+const PROFILE_PLAYLISTS: u32 = 50;
+const PROFILE_ARTISTS: u32 = 10;
 const SCOPES: &str = "streaming user-read-private user-read-playback-state user-modify-playback-state user-read-currently-playing";
 
 /// Ce que l'interface montre des Jams de Spotify.
@@ -130,6 +132,9 @@ pub fn auth(http: reqwest::Client, secrets: Arc<Secrets>, accounts: String, orig
     Auth::for_client(http, secrets, Some(client_id), SCOPES, accounts, format!("{origin}{JAM_LOGIN_PATH}"))
 }
 
+/// Quelqu'un à lire, et où rendre son profil.
+pub type ProfileAsk = (String, oneshot::Sender<Result<SpotifyProfile>>);
+
 struct Jams {
     auth: Arc<Auth>,
     http: reqwest::Client,
@@ -154,8 +159,9 @@ pub fn start(
     http: reqwest::Client,
     fake: Option<String>,
     inputs: mpsc::UnboundedSender<Input>,
-) -> mpsc::UnboundedSender<(Ask, Option<String>)> {
+) -> (mpsc::UnboundedSender<(Ask, Option<String>)>, mpsc::UnboundedSender<ProfileAsk>) {
     let (asks, inbox) = mpsc::unbounded_channel();
+    let (profiles, wanted) = mpsc::unbounded_channel();
     let door = Door::new(Arc::clone(&auth), http.clone(), fake);
     let jams = Jams {
         auth,
@@ -170,12 +176,12 @@ pub fn start(
         people: HashMap::new(),
         songs: HashMap::new(),
     };
-    tokio::spawn(jams.run(inbox));
-    asks
+    tokio::spawn(jams.run(inbox, wanted));
+    (asks, profiles)
 }
 
 impl Jams {
-    async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<(Ask, Option<String>)>) {
+    async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<(Ask, Option<String>)>, mut wanted: mpsc::UnboundedReceiver<ProfileAsk>) {
         loop {
             let watching = self.shown.room.is_some();
             let connected = matches!(self.shown.step, Step::Ready | Step::Busy);
@@ -186,6 +192,15 @@ impl Jams {
                         self.failed(&error);
                     }
                     self.next_refresh = Instant::now() + REFRESH;
+                }
+                Some((id, reply)) = wanted.recv() => {
+                    let read = if connected {
+                        self.door.get::<friends::RawProfile>(&friends::person_path(&id, PROFILE_PLAYLISTS, PROFILE_ARTISTS)).await
+                    } else {
+                        Err(Error::LoggedOut)
+                    };
+                    // La page a pu être quittée entre-temps.
+                    let _ = reply.send(read.map(|raw| raw.profile(&id)));
                 }
                 () = sleep_until(self.next_refresh), if watching => {
                     self.refresh().await;
@@ -368,7 +383,7 @@ impl Jams {
         let mut found = Vec::new();
         for listen in listens.into_iter().take(MOST_FRIENDS) {
             if !self.people.contains_key(&listen.user) {
-                match self.door.get::<friends::Person>(&friends::person_path(&listen.user)).await {
+                match self.door.get::<friends::Person>(&friends::person_path(&listen.user, 0, 0)).await {
                     Ok(person) => drop(self.people.insert(listen.user.clone(), person)),
                     Err(error) => tracing::warn!(%error, "nom d'un ami non lu"),
                 }
