@@ -27,6 +27,8 @@ Pour tes amis, ajoute leur adresse e-mail Spotify dans « User Management » : i
 
 Le son demande Microsoft Edge WebView2, déjà présent sur Windows 11 et sur la plupart des Windows 10. Sinon, il s'installe [depuis le site de Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
 
+Si quelque chose ne va pas, le journal du dernier lancement est dans `%LOCALAPPDATA%\Unisson\unisson.log`.
+
 ### Le serveur d'amis
 
 Une seule personne du groupe l'héberge, les autres collent son adresse dans les réglages.

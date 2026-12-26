@@ -1,6 +1,8 @@
 // Pas de console derrière la fenêtre, sauf pendant le développement.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::fs::File;
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{self, IconData, ViewportBuilder};
@@ -34,10 +36,36 @@ fn icon() -> IconData {
     IconData { width: image.width(), height: image.height(), rgba: image.into_raw() }
 }
 
-fn main() -> anyhow::Result<()> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,unisson_core=info,unisson_app=info"));
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+/// Sans console, une erreur au démarrage serait invisible : elle s'affiche dans une boîte.
+fn main() {
+    if let Err(error) = run() {
+        tracing::error!("{error:#}");
+        #[cfg(windows)]
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Unisson n'a pas pu démarrer")
+            .set_description(format!("{error:#}\n\nLe détail est dans %LOCALAPPDATA%\\Unisson\\unisson.log."))
+            .show();
+        std::process::exit(1);
+    }
+}
 
+/// Le journal va dans un fichier quand il n'y a pas de console, et repart de zéro à chaque lancement.
+fn start_log(data: &Path) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,unisson_core=info,unisson_app=info"));
+    let log = tracing_subscriber::fmt().with_env_filter(filter);
+    let file = if cfg!(all(windows, not(debug_assertions))) {
+        std::fs::create_dir_all(data).and_then(|()| File::create(data.join("unisson.log"))).ok()
+    } else {
+        None
+    };
+    match file {
+        Some(file) => log.with_ansi(false).with_writer(file).init(),
+        None => log.with_writer(std::io::stderr).init(),
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     // Le cœur démarre avant la fenêtre : il la réveillera dès qu'elle existera.
     let window = Arc::new(OnceLock::<egui::Context>::new());
@@ -56,6 +84,7 @@ fn main() -> anyhow::Result<()> {
         Err(_) if focus_running(port) => return Ok(()),
         Err(error) => return Err(error),
     };
+    start_log(&data);
 
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -67,7 +96,7 @@ fn main() -> anyhow::Result<()> {
         persistence_path: Some(data.join("fenetre.ron")),
         ..Default::default()
     };
-    let run = move |creation: &eframe::CreationContext| {
+    let open = move |creation: &eframe::CreationContext| {
         let _ = window.set(creation.egui_ctx.clone());
         let player = PlayerView::open(creation, &core, &data);
         if let Err(error) = &player {
@@ -77,5 +106,6 @@ fn main() -> anyhow::Result<()> {
         let app = App::new(&creation.egui_ctx, core);
         Ok(Box::new(Window { app, _player: player.ok() }) as Box<dyn eframe::App>)
     };
-    eframe::run_native("Unisson", options, Box::new(run)).map_err(|error| anyhow::anyhow!("fenêtre impossible à ouvrir : {error}"))
+    eframe::run_native("Unisson", options, Box::new(open))
+        .map_err(|error| anyhow::anyhow!("la fenêtre ne s'ouvre pas, sans doute à cause du pilote de la carte graphique ({error})"))
 }
