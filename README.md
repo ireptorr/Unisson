@@ -101,7 +101,7 @@ Dans un jam, le serveur fait foi : il garde le titre, la position et la file, et
 
 Change `version` dans [Cargo.toml](Cargo.toml) et pousse sur `main`. GitHub vérifie le code, fabrique la version Windows et la publie dans les [versions du dépôt](https://github.com/ireptorr/Unisson/releases). Chaque Unisson ouvert la trouve dans les trois heures, l'installe à côté et propose de redémarrer. Sans changement de numéro, rien n'est publié.
 
-Le Client ID vient du secret `UNISSON_CLIENT_ID`, dans les réglages du dépôt.
+Le Client ID n'est pas dans le code : GitHub le reprend dans la version précédente. Pour en changer, ajoute le secret `UNISSON_CLIENT_ID` dans les réglages du dépôt.
 
 ### Développer
 
