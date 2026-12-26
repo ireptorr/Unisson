@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/server", "crates/core", "crates/app", "crates/testkit"]
+members = ["crates/protocol", "crates/social", "crates/server", "crates/core", "crates/app", "crates/testkit", "crates/worker"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ license = "MIT"
 unisson-core = { path = "crates/core" }
 unisson-protocol = { path = "crates/protocol" }
 unisson-server = { path = "crates/server" }
+unisson-social = { path = "crates/social" }
 testkit = { path = "crates/testkit" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
