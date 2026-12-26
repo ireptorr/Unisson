@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 unisson-protocol.workspace = true
-unisson-release.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true

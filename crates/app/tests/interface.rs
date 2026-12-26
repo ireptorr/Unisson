@@ -144,7 +144,7 @@ fn accueille_un_nouveau_venu() {
 fn propose_de_redemarrer_sur_la_nouvelle_version() {
     let (world, github) = (World::new(), Publisher::new());
     let program = std::env::temp_dir().join(format!("unisson-redemarre-{}.exe", std::process::id()));
-    github.publish("9.0.0", package(&[("unisson.exe", b"pas un vrai programme")]), |_, _| {});
+    github.publish("9.0.0", package(&[("unisson.exe", b"pas un vrai programme")]));
     let lea = world.install("lea", Some(github.updates(&program, "0.3.0")));
     world.log_in(&lea);
     let mut window = Window::open(lea.core);

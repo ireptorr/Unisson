@@ -22,7 +22,7 @@ Les Jams et amis de Spotify s'activent par un accord explicite. Ils passent par 
 
 Il faut Windows 10 ou 11 et un compte **Spotify Premium**.
 
-1. Décompresse le dossier et lance `unisson.exe`.
+1. Télécharge la [dernière version](https://github.com/ireptorr/Unisson/releases/latest/download/Unisson-windows.zip), décompresse le dossier et lance `unisson.exe`.
 2. Connecte-toi avec Spotify.
 
 C'est tout, si l'application a été [livrée déjà réglée](#livrer-une-version-déjà-réglée). Sinon, elle demande un Client ID au premier lancement.
@@ -88,7 +88,6 @@ Les touches média du clavier marchent aussi, même fenêtre réduite.
 | `crates/social` | Les règles du serveur d'amis : comptes, messages, jams |
 | `crates/server` | Ce serveur pour une machine ordinaire : axum et SQLite |
 | `crates/worker` | Le même pour Cloudflare Workers |
-| `crates/release` | La preuve qu'une nouvelle version vient bien de ce dépôt |
 | `crates/protocol` | Les messages échangés avec le serveur |
 | `crates/testkit` | Un faux Spotify et de faux lecteurs pour les tests |
 
@@ -100,11 +99,7 @@ Dans un jam, le serveur fait foi : il garde le titre, la position et la file, et
 
 ### Publier une version
 
-Change `version` dans [Cargo.toml](Cargo.toml) et pousse sur `main`. GitHub vérifie le code, fabrique la version Windows, met le serveur à jour et la publie. Chaque Unisson ouvert la trouve dans les trois heures, contrôle qu'elle vient bien de ce dépôt grâce à la signature de GitHub, l'installe à côté et propose de redémarrer. Sans changement de numéro, rien n'est publié.
-
-La dernière version se télécharge aussi à l'adresse du serveur, suivie de `/Unisson-windows.zip`.
-
-Une seule chose à régler, une fois : le secret GitHub `CLOUDFLARE_API_TOKEN`, une clé Cloudflare avec le droit « Workers Scripts : Edit ».
+Change `version` dans [Cargo.toml](Cargo.toml) et pousse sur `main`. GitHub vérifie le code, fabrique la version Windows et la publie dans les [versions du dépôt](https://github.com/ireptorr/Unisson/releases). Chaque Unisson ouvert la trouve dans les trois heures, l'installe à côté et propose de redémarrer. Sans changement de numéro, rien n'est publié.
 
 ### Développer
 

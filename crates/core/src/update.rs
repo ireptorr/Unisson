@@ -1,8 +1,8 @@
-//! Mises à jour de l'application, indépendantes du serveur d'amis.
+//! Mises à jour de l'application, prises dans les versions publiées sur GitHub.
 //!
-//! Une nouvelle version se télécharge en arrière-plan, prouve son origine ([`unisson_release`])
-//! et prend la place de l'ancienne sans rien interrompre : Windows laisse renommer un programme
-//! en marche. Elle sert dès le lancement suivant.
+//! Une nouvelle version se télécharge en arrière-plan et prend la place de l'ancienne sans rien
+//! interrompre : Windows laisse renommer un programme en marche. Elle sert dès le lancement
+//! suivant. Seul le dépôt peut publier, et tout passe en HTTPS.
 
 use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
@@ -10,13 +10,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail, ensure};
+use reqwest::redirect::Policy;
+use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use tokio::sync::{Notify, watch};
 use tokio::time::{sleep, timeout};
-use unisson_release::{KEYS_URL, Keys, PACKAGE_BYTES, PACKAGE_PATH, RELEASE_PATH, Release, Version};
 
 use crate::Wake;
-use crate::settings::built_in_server;
 
+const RELEASES: &str = "https://github.com/ireptorr/Unisson/releases";
+const PACKAGE_BYTES: usize = 64 * 1024 * 1024;
 const FIRST_LOOK: Duration = Duration::from_secs(6);
 const NEXT_LOOK: Duration = Duration::from_secs(3 * 60 * 60);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -29,9 +32,8 @@ const OLD: &str = "ancien";
 
 #[derive(Debug, Clone)]
 pub struct Updates {
-    pub server: String,
-    /// Clés publiques de GitHub.
-    pub keys: String,
+    /// Page des versions du dépôt.
+    pub releases: String,
     /// Programme à remplacer, les autres fichiers sont à côté.
     pub program: PathBuf,
     pub installed: String,
@@ -39,19 +41,31 @@ pub struct Updates {
 }
 
 impl Updates {
-    /// Seulement pour la version Windows distribuée, qui connaît son serveur.
+    /// Seulement pour la version Windows distribuée.
     pub fn from_build() -> Option<Self> {
         if !cfg!(all(windows, not(debug_assertions))) {
             return None;
         }
         Some(Self {
-            server: std::env::var("UNISSON_UPDATES").ok().or_else(built_in_server)?,
-            keys: std::env::var("UNISSON_UPDATE_KEYS").unwrap_or_else(|_| KEYS_URL.to_owned()),
+            releases: std::env::var("UNISSON_RELEASES").unwrap_or_else(|_| RELEASES.to_owned()),
             program: std::env::current_exe().ok()?,
             installed: env!("CARGO_PKG_VERSION").to_owned(),
             first_look: FIRST_LOOK,
         })
     }
+}
+
+/// Le fichier `version.json` que `packaging/windows.sh` joint à chaque version.
+#[derive(Deserialize)]
+struct Release {
+    version: String,
+    /// Empreinte SHA-256 du zip, en hexadécimal.
+    sha256: String,
+}
+
+fn numbers(version: &str) -> anyhow::Result<[u32; 3]> {
+    let numbers: Result<Vec<u32>, _> = version.split('.').map(str::parse).collect();
+    numbers.ok().and_then(|numbers| numbers.try_into().ok()).with_context(|| format!("version illisible : {version}"))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -89,7 +103,7 @@ impl Updater {
     }
 
     /// À appeler dans le moteur d'exécution du cœur.
-    pub fn start(updates: Option<Updates>, http: reqwest::Client, wake: Wake) -> Self {
+    pub fn start(updates: Option<Updates>, wake: Wake) -> Self {
         let (steps, step) = watch::channel(if updates.is_some() { Update::Looking } else { Update::Off });
         let look = Arc::new(Notify::new());
         let program = updates.as_ref().map(|updates| updates.program.clone());
@@ -98,13 +112,13 @@ impl Updater {
                 steps.send_replace(step);
                 wake();
             };
-            tokio::spawn(run(updates, http, show, Arc::clone(&look)));
+            tokio::spawn(run(updates, show, Arc::clone(&look)));
         }
         Self { step, look, program }
     }
 }
 
-async fn run(updates: Updates, http: reqwest::Client, show: impl Fn(Update), look: Arc<Notify>) {
+async fn run(updates: Updates, show: impl Fn(Update), look: Arc<Notify>) {
     let program = updates.program.clone();
     let _ = tokio::task::spawn_blocking(move || clean(&program)).await;
     let mut installed = updates.installed.clone();
@@ -114,7 +128,7 @@ async fn run(updates: Updates, http: reqwest::Client, show: impl Fn(Update), loo
         if before == Update::Latest {
             show(Update::Looking);
         }
-        match renew(&updates, &http, &installed, &show).await {
+        match renew(&updates, &installed, &show).await {
             Ok(Some(version)) => {
                 tracing::info!(version, "mise à jour installée");
                 show(Update::Ready(version.clone()));
@@ -131,29 +145,34 @@ async fn run(updates: Updates, http: reqwest::Client, show: impl Fn(Update), loo
 }
 
 /// Installe la version publiée si elle est plus récente, et rend son numéro.
-async fn renew(updates: &Updates, http: &reqwest::Client, installed: &str, show: &impl Fn(Update)) -> anyhow::Result<Option<String>> {
-    let get = |url: String| http.get(url).send();
-    let response = get(format!("{}{RELEASE_PATH}", updates.server)).await?;
+async fn renew(updates: &Updates, installed: &str, show: &impl Fn(Update)) -> anyhow::Result<Option<String>> {
+    // À part du reste du cœur : GitHub redirige vers son stockage.
+    let http = reqwest::Client::builder()
+        .https_only(updates.releases.starts_with("https://"))
+        .redirect(Policy::limited(5))
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(DOWNLOAD_TIMEOUT)
+        .user_agent(concat!("Unisson/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    let response = http.get(format!("{}/latest/download/version.json", updates.releases)).send().await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         // Rien n'a encore été publié.
         return Ok(None);
     }
     let release: Release = response.error_for_status()?.json().await?;
-    if release.version.parse::<Version>()? <= installed.parse()? {
+    if numbers(&release.version)? <= numbers(installed)? {
         return Ok(None);
     }
-    ensure!(release.size <= PACKAGE_BYTES, "fichier annoncé trop gros");
-    let keys: Keys = get(updates.keys.clone()).await?.error_for_status()?.json().await?;
-    release.verify(&keys)?;
 
     show(Update::Downloading(release.version.clone()));
-    let mut response = http.get(format!("{}{PACKAGE_PATH}", updates.server)).timeout(DOWNLOAD_TIMEOUT).send().await?.error_for_status()?;
-    let mut package = Vec::with_capacity(release.size);
+    let url = format!("{}/download/v{}/Unisson-windows.zip", updates.releases, release.version);
+    let mut response = http.get(url).send().await?.error_for_status()?;
+    let mut package = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        ensure!(package.len() + chunk.len() <= release.size, "fichier plus gros qu'annoncé");
+        ensure!(package.len() + chunk.len() <= PACKAGE_BYTES, "fichier trop gros");
         package.extend_from_slice(&chunk);
     }
-    release.matches(&package)?;
+    ensure!(format!("{:x}", Sha256::digest(&package)) == release.sha256, "fichier différent de celui qui a été publié");
     let program = updates.program.clone();
     tokio::task::spawn_blocking(move || install(&package, &program)).await??;
     Ok(Some(release.version))
@@ -231,6 +250,19 @@ fn clean(program: &Path) {
         let ours = [NEW, OLD].iter().any(|suffix| name.ends_with(&format!(".{suffix}")));
         if ours && file.file_type().is_ok_and(|kind| kind.is_file()) {
             let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn les_versions_se_comparent_par_nombres() {
+        assert!(numbers("0.10.0").unwrap() > numbers("0.9.12").unwrap());
+        for refused in ["", "1.2", "1.2.3.4", "1.2.x", "v1.2.3"] {
+            assert!(numbers(refused).is_err(), "{refused}");
         }
     }
 }

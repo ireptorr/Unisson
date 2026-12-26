@@ -193,7 +193,7 @@ impl Core {
         let state = conductor.watch();
         tokio::spawn(conductor.run(inbox));
         tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, jam_auth, inputs.clone()));
-        let updater = Updater::start(config.updates, http.clone(), Arc::clone(&wake));
+        let updater = Updater::start(config.updates, Arc::clone(&wake));
         drop(inside);
         Ok(Self {
             runtime: Some(runtime),

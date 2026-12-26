@@ -1,5 +1,6 @@
 #!/bin/sh
-# Fabrique Unisson-windows.zip depuis Linux, prêt à l'emploi.
+# Fabrique Unisson-windows.zip depuis Linux, prêt à l'emploi, et version.json qui le décrit
+# aux applications déjà installées.
 #
 #   UNISSON_CLIENT_ID=… UNISSON_SERVER=https://… packaging/windows.sh [profil]
 #
@@ -22,4 +23,7 @@ mkdir -p "$built/livraison/Unisson"
 cp "$built/$target/$profile/unisson.exe" "$sources/x64/WebView2Loader.dll" LICENSE "$built/livraison/Unisson/"
 sed 's/$/\r/' packaging/LISEZ-MOI.txt > "$built/livraison/Unisson/LISEZ-MOI.txt"
 (cd "$built/livraison" && zip -qr Unisson-windows.zip Unisson)
-echo "$built/livraison/Unisson-windows.zip"
+version=$(cargo metadata --locked --no-deps --format-version 1 | sed 's/.*"name":"unisson","version":"\([^"]*\)".*/\1/')
+sha256=$(sha256sum "$built/livraison/Unisson-windows.zip" | cut -d' ' -f1)
+printf '{"version":"%s","sha256":"%s"}\n' "$version" "$sha256" > "$built/livraison/version.json"
+echo "Unisson $version : $built/livraison/Unisson-windows.zip"

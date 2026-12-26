@@ -1,4 +1,4 @@
-//! Une installation qui se met à jour seule, et qui refuse tout ce qui ne vient pas du dépôt.
+//! Une installation qui se met à jour seule, et qui reste entière quand ça tourne mal.
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use testkit::{Person, Publisher, World, package};
 use unisson_core::Update;
-use unisson_release::{Release, audience};
 
 /// Le dossier où quelqu'un a posé Unisson.
 struct Folder(PathBuf);
@@ -62,13 +61,13 @@ fn s_installe_a_cote_puis_range_l_ancienne_version() {
     let lea = world.install("lea", Some(github.updates(&program, "0.3.0")));
     reaches(&lea, &Update::Latest);
 
-    github.publish("0.3.0", next(), |_, _| {});
+    github.publish("0.3.0", next());
     lea.core.look_for_update();
     std::thread::sleep(Duration::from_millis(300));
     reaches(&lea, &Update::Latest);
     assert_eq!(folder.read("unisson.exe"), "ancien");
 
-    github.publish("0.10.0", next(), |_, _| {});
+    github.publish("0.10.0", next());
     lea.core.look_for_update();
     reaches(&lea, &Update::Ready("0.10.0".into()));
     assert_eq!(
@@ -79,7 +78,7 @@ fn s_installe_a_cote_puis_range_l_ancienne_version() {
     assert!(!folder.0.join("WebView2Loader.dll.1.ancien").exists(), "un fichier identique ne bouge pas");
 
     // Une deuxième version avant le redémarrage.
-    github.publish("0.10.1", package(&[("unisson.exe", b"encore")]), |_, _| {});
+    github.publish("0.10.1", package(&[("unisson.exe", b"encore")]));
     lea.core.look_for_update();
     reaches(&lea, &Update::Ready("0.10.1".into()));
     assert_eq!(folder.read("unisson.exe"), "encore");
@@ -91,37 +90,19 @@ fn s_installe_a_cote_puis_range_l_ancienne_version() {
 }
 
 #[test]
-fn refuse_ce_qui_ne_vient_pas_du_depot() {
-    let (world, github, thief) = (World::new(), Publisher::new(), Publisher::new());
-    type Tamper<'a> = Box<dyn FnOnce(&Publisher, &mut Release) + 'a>;
-    let claim = |name: &'static str, value: &'static str| -> Tamper {
-        Box::new(move |github, release| {
-            release.proof = github.proof(&audience(&release.version, &release.sha256), serde_json::json!({ name: value }));
-        })
-    };
-    let cases: Vec<(&str, Tamper)> = vec![
-        ("autre-depot", claim("repository_id", "42")),
-        ("autre-branche", claim("ref", "refs/heads/essai")),
-        ("autre-emetteur", claim("iss", "https://exemple.fr")),
-        ("autre-version", Box::new(|_, release| release.version = "9.9.9".into())),
-        ("autre-fichier", Box::new(|_, release| release.sha256 = "0".repeat(64))),
-        (
-            "autre-cle",
-            Box::new(|_, release| release.proof = thief.proof(&audience(&release.version, &release.sha256), serde_json::json!({}))),
-        ),
-        ("illisible", Box::new(|_, release| release.proof = "a.b.c".into())),
-        ("taille", Box::new(|_, release| release.size -= 1)),
-        (
-            "contenu",
-            Box::new(|github, release| {
-                release.sha256 = "0".repeat(64);
-                release.proof = github.proof(&audience(&release.version, &release.sha256), serde_json::json!({}));
-            }),
-        ),
+fn reste_entiere_quand_le_fichier_est_mauvais() {
+    let (world, github) = (World::new(), Publisher::new());
+    let cases = [
+        ("altere", next(), "0".repeat(64)),
+        ("sans-programme", package(&[("LICENSE", b"MIT")]), String::new()),
+        ("pas-un-zip", b"autre chose".to_vec(), String::new()),
     ];
-    for (name, tamper) in cases {
+    for (name, package, sha256) in cases {
         let folder = Folder::new(name);
-        github.publish("0.4.0", next(), tamper);
+        github.publish("0.4.0", package);
+        if !sha256.is_empty() {
+            github.announce("0.4.0", &sha256);
+        }
         let lea = world.install(name, Some(github.updates(&folder.0.join("unisson.exe"), "0.3.0")));
         reaches(&lea, &Update::Failed);
         assert_eq!(folder.read("unisson.exe"), "ancien", "{name}");
