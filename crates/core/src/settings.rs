@@ -16,9 +16,24 @@ const BUILT_IN_SERVER: Option<&str> = option_env!("UNISSON_SERVER");
 pub struct Values {
     pub client_id: Option<String>,
     pub server: Option<String>,
+    /// Compte d'amis supprimé : il ne se recrée que si l'utilisateur le demande.
+    pub friends_off: bool,
     pub volume: Option<f32>,
     /// Accord donné aux Jams de Spotify, après l'avertissement.
     pub spotify_jams: bool,
+    /// Playlists, albums et artistes lancés, le dernier d'abord.
+    pub recent: Vec<String>,
+    pub preferences: Preferences,
+}
+
+/// Choix d'affichage, tenus par l'interface.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub narrow_library: bool,
+    /// Fermer la fenêtre la réduit et laisse jouer la musique.
+    pub close_minimizes: bool,
+    pub searches: Vec<String>,
 }
 
 pub struct Settings {
@@ -41,24 +56,35 @@ pub fn data_dir() -> anyhow::Result<PathBuf> {
     Ok(base.context("dossier personnel introuvable")?.join("Unisson"))
 }
 
+fn built_in(value: Option<&str>) -> Option<String> {
+    value.filter(|value| !value.is_empty()).map(str::to_owned)
+}
+
+/// L'exécutable apporte tout : il n'y a rien à configurer.
+pub fn ready_made() -> bool {
+    built_in(BUILT_IN_CLIENT_ID).is_some() && built_in(BUILT_IN_SERVER).is_some()
+}
+
 impl Settings {
     pub fn load(dir: &Path) -> Self {
         let file = dir.join(FILE);
-        let mut values: Values = match std::fs::read(&file) {
+        let values: Values = match std::fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                 tracing::warn!(%error, "réglages illisibles, valeurs par défaut");
                 Values::default()
             }),
             Err(_) => Values::default(),
         };
-        let built_in = |value: Option<&str>| value.filter(|value| !value.is_empty()).map(str::to_owned);
-        values.client_id = values.client_id.or_else(|| built_in(BUILT_IN_CLIENT_ID));
-        values.server = values.server.or_else(|| built_in(BUILT_IN_SERVER));
         Self { file, values: Mutex::new(values) }
     }
 
+    /// Les valeurs en vigueur : ce que l'utilisateur a choisi, sinon ce que l'exécutable apporte.
+    /// Celles de l'exécutable ne sont pas enregistrées, pour qu'une mise à jour puisse les changer.
     pub fn get(&self) -> Values {
-        self.values.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        values.client_id = values.client_id.or_else(|| built_in(BUILT_IN_CLIENT_ID));
+        values.server = values.server.or_else(|| built_in(BUILT_IN_SERVER)).filter(|_| !values.friends_off);
+        values
     }
 
     pub fn update(&self, change: impl FnOnce(&mut Values)) -> std::io::Result<()> {
@@ -108,6 +134,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         Settings::load(&dir).update(|values| values.server = Some("https://a.fr".into())).unwrap();
         assert_eq!(Settings::load(&dir).get().server.as_deref(), Some("https://a.fr"));
+        Settings::load(&dir).update(|values| values.friends_off = true).unwrap();
+        assert_eq!(Settings::load(&dir).get().server, None);
         std::fs::write(dir.join(FILE), "{cassé").unwrap();
         assert_eq!(Settings::load(&dir).get().client_id, BUILT_IN_CLIENT_ID.map(str::to_owned));
         std::fs::remove_dir_all(dir).unwrap();

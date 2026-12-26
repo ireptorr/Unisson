@@ -1,21 +1,24 @@
 //! Les pages du milieu, et l'historique qui permet d'y revenir telles qu'on les a laissées.
 
+mod chunks;
 mod collections;
 mod home;
 mod jam;
 mod library;
 mod lyrics;
+mod releases;
 mod search;
 mod settings;
+mod shows;
 mod spotify_jam;
+mod tops;
 pub mod welcome;
 
 use eframe::egui::{Frame, Id, Margin, ScrollArea, Ui, UiBuilder, vec2};
-use unisson_core::model::Page as Chunk;
-use unisson_core::{Failure, Remote};
 
+pub use self::chunks::Chunks;
+pub use self::lyrics::Lyrics;
 use crate::cx::Cx;
-use crate::widgets;
 
 const FADE: f64 = 0.16;
 const HISTORY: usize = 40;
@@ -24,11 +27,17 @@ const HISTORY: usize = 40;
 pub enum Route {
     Home,
     Library,
+    Liked,
+    /// Épisodes de podcast enregistrés.
+    Episodes,
     Search,
     Playlist(String),
     Album(String),
     Artist(String),
-    Queue,
+    Show(String),
+    Book(String),
+    Tops,
+    Releases,
     Lyrics,
     Jam,
     Settings,
@@ -37,12 +46,16 @@ pub enum Route {
 enum View {
     Home(home::Home),
     Library(library::Library),
-    Search(search::Search),
+    Liked(Box<collections::Liked>),
+    Episodes(shows::Episodes),
+    Search(Box<search::Search>),
     Playlist(Box<collections::Playlist>),
-    Album(collections::Album),
-    Artist(collections::Artist),
-    Queue(jam::Queue),
-    Lyrics(lyrics::Lyrics),
+    Album(Box<collections::Album>),
+    Artist(Box<collections::Artist>),
+    Show(Box<shows::Show>),
+    Tops(tops::Tops),
+    Releases(releases::Releases),
+    Lyrics(Lyrics),
     Jam(jam::Jam),
     Settings(settings::Settings),
 }
@@ -60,12 +73,17 @@ impl Page {
         let view = match &route {
             Route::Home => View::Home(home::Home::new(cx)),
             Route::Library => View::Library(library::Library::default()),
-            Route::Search => View::Search(search::Search::default()),
+            Route::Liked => View::Liked(Box::new(collections::Liked::new(cx))),
+            Route::Episodes => View::Episodes(shows::Episodes::default()),
+            Route::Search => View::Search(Box::default()),
             Route::Playlist(id) => View::Playlist(Box::new(collections::Playlist::new(cx, id))),
-            Route::Album(id) => View::Album(collections::Album::new(cx, id)),
-            Route::Artist(id) => View::Artist(collections::Artist::new(cx, id)),
-            Route::Queue => View::Queue(jam::Queue::default()),
-            Route::Lyrics => View::Lyrics(lyrics::Lyrics::default()),
+            Route::Album(id) => View::Album(Box::new(collections::Album::new(cx, id))),
+            Route::Artist(id) => View::Artist(Box::new(collections::Artist::new(cx, id))),
+            Route::Show(id) => View::Show(Box::new(shows::Show::new(cx, id, false))),
+            Route::Book(id) => View::Show(Box::new(shows::Show::new(cx, id, true))),
+            Route::Tops => View::Tops(tops::Tops::new(cx)),
+            Route::Releases => View::Releases(releases::Releases::new(cx)),
+            Route::Lyrics => View::Lyrics(Lyrics::default()),
             Route::Jam => View::Jam(jam::Jam::default()),
             Route::Settings => View::Settings(settings::Settings::new(cx)),
         };
@@ -92,11 +110,15 @@ impl Page {
             Frame::NONE.inner_margin(Margin { left: 28, right: 28, top: 12, bottom: 48 }).show(ui, |ui| match &mut self.view {
                 View::Home(view) => view.ui(ui, cx),
                 View::Library(view) => view.ui(ui, cx),
+                View::Liked(view) => view.ui(ui, cx),
+                View::Episodes(view) => view.ui(ui, cx),
                 View::Search(view) => view.ui(ui, cx),
                 View::Playlist(view) => view.ui(ui, cx),
                 View::Album(view) => view.ui(ui, cx),
                 View::Artist(view) => view.ui(ui, cx),
-                View::Queue(view) => view.ui(ui, cx),
+                View::Show(view) => view.ui(ui, cx),
+                View::Tops(view) => view.ui(ui, cx),
+                View::Releases(view) => view.ui(ui, cx),
                 View::Jam(view) => view.ui(ui, cx),
                 View::Settings(view) => view.ui(ui, cx),
                 View::Lyrics(_) => {}
@@ -153,74 +175,5 @@ impl History {
     pub fn forward(&mut self) {
         self.current = (self.current + 1).min(self.pages.len() - 1);
         self.current().shown_at = None;
-    }
-}
-
-/// Liste chargée morceau par morceau, au fil du défilement.
-pub struct Chunks<T> {
-    pub items: Vec<T>,
-    pub total: usize,
-    next: Option<u32>,
-    pending: Option<Remote<Chunk<T>>>,
-    failure: Option<Failure>,
-}
-
-impl<T> Default for Chunks<T> {
-    fn default() -> Self {
-        Self { items: Vec::new(), total: 0, next: Some(0), pending: None, failure: None }
-    }
-}
-
-impl<T: Clone> Chunks<T> {
-    /// Vrai une fois le premier morceau reçu, même vide.
-    pub fn ready(&self) -> bool {
-        self.next != Some(0)
-    }
-
-    /// Range ce qui est arrivé, puis dessine l'attente ou l'échec. Vrai si la liste peut être montrée.
-    pub fn show(&mut self, ui: &mut Ui, load: impl Fn(u32) -> Remote<Chunk<T>>) -> bool {
-        match self.pending.as_ref().and_then(Remote::get) {
-            Some(Ok(chunk)) => {
-                self.items.extend(chunk.items.iter().cloned());
-                self.total = chunk.total as usize;
-                self.next = chunk.next;
-                self.pending = None;
-            }
-            Some(Err(failure)) => {
-                self.failure = Some(failure);
-                self.pending = None;
-            }
-            None => {}
-        }
-        if self.ready() {
-            return true;
-        }
-        if let Some(failure) = &self.failure {
-            if widgets::failed(ui, failure) {
-                self.failure = None;
-            }
-        } else {
-            if self.pending.is_none() {
-                self.pending = Some(load(0));
-            }
-            widgets::skeleton(ui, 8);
-        }
-        false
-    }
-
-    /// À appeler sous la liste : demande la suite quand la fin approche de l'écran.
-    pub fn more(&mut self, ui: &mut Ui, load: impl Fn(u32) -> Remote<Chunk<T>>) {
-        const AHEAD: f32 = 900.0;
-        let Some(next) = self.next else { return };
-        if let Some(failure) = &self.failure {
-            if widgets::failed(ui, failure) {
-                self.failure = None;
-            }
-            return;
-        }
-        if self.pending.is_none() && ui.cursor().top() < ui.clip_rect().bottom() + AHEAD {
-            self.pending = Some(load(next));
-        }
-        widgets::skeleton(ui, 2);
     }
 }

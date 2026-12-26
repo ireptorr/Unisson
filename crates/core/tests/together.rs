@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use testkit::{JAM_LINK, Person, World, uri};
-use unisson_core::model::Track;
+use testkit::{JAM_LINK, Person, SPEAKER, World, uri};
+use unisson_core::model::{PlaylistEdit, Track};
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
-use unisson_core::{Command, LinkStatus, Remote, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
+use unisson_core::{Command, LinkStatus, Remote, SleepIn, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -61,6 +61,75 @@ fn lit_la_musique_de_spotify() {
 
     lea.core.send(Command::Logout);
     lea.wait("déconnexion", |state| !state.session.logged_in && state.player.track.is_none() && state.social.me.is_none());
+}
+
+#[test]
+fn range_ses_playlists() {
+    let world = World::new();
+    let lea = world.person("lea");
+    let tracks = liked(&lea);
+    let id = ready(&lea.core.fetch(|api| async move { api.playlists(0).await })).items[1].id.clone();
+    let contents = |what: &str, wanted: &[usize]| {
+        let wanted: Vec<String> = wanted.iter().map(|number| uri(*number)).collect();
+        for _ in 0..200 {
+            if world.spotify.playlist(1).starts_with(&wanted) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        panic!("{what} : {:?}", world.spotify.playlist(1));
+    };
+
+    lea.core.send(Command::MoveInPlaylist { playlist: id.clone(), from: vec![1, 3], before: 0 });
+    contents("titres déplacés", &[1, 3, 0, 2, 4]);
+    lea.core.send(Command::RemoveFromPlaylist { playlist: id.clone(), uris: vec![uri(3), uri(0)] });
+    contents("titres retirés", &[1, 2, 4]);
+    let edit = PlaylistEdit { name: Some("Pour danser".into()), ..PlaylistEdit::default() };
+    lea.core.send(Command::EditPlaylist { playlist: id.clone(), edit });
+    noticed(&lea, "Playlist modifiée");
+    let before = lea.core.state().library;
+    lea.core.send(Command::CreatePlaylist { name: "Neuve".into(), tracks: tracks[4..7].into() });
+    lea.wait("bibliothèque relue", |state| state.library > before);
+    noticed(&lea, "Neuve");
+    let names: Vec<String> =
+        ready(&lea.core.fetch(|api| async move { api.playlists(0).await })).items.iter().map(|card| card.name.clone()).collect();
+    assert_eq!(names[..3], ["Neuve", "Route de nuit", "Pour danser"]);
+}
+
+#[test]
+fn change_d_appareil_et_s_endort() {
+    let world = World::new();
+    let lea = world.person("lea");
+    let tracks = liked(&lea);
+    play(&lea, &tracks, 3);
+    lea.wait("lecture", |state| state.player.is_current(&uri(3)) && !state.player.paused);
+
+    lea.core.send(Command::RefreshDevices);
+    let state = lea.wait("appareils", |state| state.devices.list.len() == 2);
+    let speaker = state.devices.list.iter().find(|device| device.id == SPEAKER).unwrap().clone();
+    lea.core.send(Command::UseDevice(Some(speaker)));
+    lea.hears("le silence ici", |_, _, paused| paused);
+    lea.wait("suivi de l'enceinte", |state| state.devices.remote.is_some() && state.player.is_current(&uri(3)) && !state.player.paused);
+    lea.core.send(Command::Toggle);
+    lea.wait("pause au salon", |state| state.player.paused);
+    for _ in 0..200 {
+        if world.spotify.speaker("lea") == Some(false) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(world.spotify.speaker("lea"), Some(false));
+    lea.core.send(Command::UseDevice(None));
+    lea.hears("le retour du son", |playing, _, paused| playing == uri(3) && !paused);
+    lea.wait("retour ici", |state| state.devices.remote.is_none());
+
+    // Le titre 1 ne dure que quatre secondes.
+    play(&lea, &tracks, 1);
+    lea.wait("titre court", |state| state.player.is_current(&uri(1)));
+    lea.core.send(Command::Sleep(Some(SleepIn::EndOfTrack)));
+    lea.wait("minuteur armé", |state| state.sleep.is_some());
+    lea.wait("endormi", |state| state.sleep.is_none() && state.player.paused);
+    lea.hears("plus rien", |_, _, paused| paused);
 }
 
 #[test]

@@ -44,7 +44,7 @@ pub fn paint_icon(ui: &Ui, center: Pos2, icon: char, size: f32, color: Color32) 
 }
 
 /// Des mots cliquables à la suite, séparés par des virgules.
-pub fn links(ui: &mut Ui, cx: &mut Cx, left: Pos2, width: f32, size: f32, id: Id, parts: &[(&str, Option<Route>)]) {
+pub fn links(ui: &mut Ui, cx: &mut Cx, left: Pos2, width: f32, size: f32, id: Id, parts: &[(&str, Option<Route>)]) -> f32 {
     let mut x = left.x;
     let end = left.x + width;
     for (index, (text, route)) in parts.iter().enumerate() {
@@ -52,7 +52,7 @@ pub fn links(ui: &mut Ui, cx: &mut Cx, left: Pos2, width: f32, size: f32, id: Id
             x += paint_line(ui, pos2(x, left.y), ", ", body(size), SOFT, end - x);
         }
         if end - x < 14.0 {
-            return;
+            break;
         }
         let galley = line(ui, text, body(size), Color32::PLACEHOLDER, end - x);
         let rect = Rect::from_min_size(pos2(x, left.y - galley.size().y / 2.0), galley.size());
@@ -71,6 +71,7 @@ pub fn links(ui: &mut Ui, cx: &mut Cx, left: Pos2, width: f32, size: f32, id: Id
         ui.painter().galley(rect.min, galley, color);
         x = rect.right();
     }
+    x - left.x
 }
 
 /// Texte courant, avec de l'air entre les lignes.
@@ -99,6 +100,10 @@ pub fn page_title(ui: &mut Ui, text: &str) {
 
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(body(13.0)).color(SOFT));
+}
+
+pub fn soft(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).color(SOFT));
 }
 
 // --- Boutons ---------------------------------------------------------------
@@ -162,6 +167,39 @@ impl<'a> IconButton<'a> {
         focus_ring(ui, &response, rect, 17);
         if self.enabled { response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(self.label) } else { response }
     }
+}
+
+/// Le même pictogramme cliquable, posé dans une rangée.
+pub fn round_button(ui: &mut Ui, icon: char, label: &str, on: bool, color: Color32) -> Response {
+    let (id, rect) = ui.allocate_space(vec2(36.0, 36.0));
+    IconButton::new(icon, label).size(19.0).lit(on, color).show(ui, rect.center(), id)
+}
+
+/// Étiquette de filtre, pleine quand elle est choisie.
+pub fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(13.5), TEXT);
+    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 32.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, text));
+    let hover = ui.ctx().animate_bool_with_time(response.id.with("survol"), response.hovered(), QUICK);
+    let lit = ui.ctx().animate_bool_with_time(response.id.with("choisi"), on, QUICK);
+    ui.painter().rect_filled(rect, 16, mix(mix(RAISED, LINE, hover), TEXT, lit));
+    ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0 - vec2(0.0, 1.0), galley, mix(TEXT, GROUND, lit));
+    focus_ring(ui, &response, rect, 16);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Titre de section avec un lien vers la suite.
+pub fn heading_more(ui: &mut Ui, text: &str, more: &str) -> bool {
+    let top = ui.cursor().top();
+    heading(ui, text);
+    let galley = ui.painter().layout_no_wrap(more.to_owned(), strong(13.5), SOFT);
+    let center = f32::midpoint(top + 22.0, ui.cursor().top());
+    let rect = Rect::from_min_size(pos2(ui.max_rect().right() - galley.size().x, center - 12.0), vec2(galley.size().x, 24.0));
+    let response = ui.interact(rect, ui.scope_id().with((text, more)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("{more} : {text}")));
+    let color = if response.hovered() || response.has_focus() { TEXT } else { SOFT };
+    ui.painter().galley_with_override_text_color(pos2(rect.left(), center - galley.size().y / 2.0), galley, color);
+    response.clicked()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

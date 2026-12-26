@@ -2,12 +2,15 @@
 
 use std::sync::Arc;
 
-use unisson_core::{Command, Core, State};
+use unisson_core::model::Track;
+use unisson_core::{Command, Core, Preferences, State};
 use unisson_protocol::ClientMessage;
 
 use crate::dialogs::Dialog;
 use crate::pages::Route;
 use crate::pictures::Pictures;
+use crate::shelf::Shelf;
+use crate::side::Side;
 
 /// Un changement d'écran. Appliqué après le dessin, jamais pendant.
 pub enum Ask {
@@ -17,6 +20,23 @@ pub enum Ask {
     Dialog(Box<Dialog>),
     /// Conversation à montrer, ou retour à la liste d'amis.
     Thread(Option<String>),
+    /// Ouvre un panneau de droite, ou le ferme s'il est déjà là.
+    Side(Side),
+    Mode(Mode),
+    /// Page de recherche, avec ce texte.
+    Search(String),
+    /// Redemande la bibliothèque après un échec.
+    RetryShelf,
+}
+
+/// Façon d'occuper l'écran.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Window,
+    /// Petite fenêtre qui reste devant les autres.
+    Mini,
+    FullScreen,
 }
 
 pub struct Cx<'a> {
@@ -24,7 +44,17 @@ pub struct Cx<'a> {
     /// Instantané : le même du début à la fin de l'image.
     pub state: Arc<State>,
     pub pictures: &'a mut Pictures,
+    pub shelf: &'a Shelf,
+    /// Panneau de droite ouvert.
+    pub side: Option<Side>,
     pub asks: Vec<Ask>,
+}
+
+/// Titres en cours de déplacement à la souris.
+pub struct Dragged {
+    pub tracks: Arc<[Track]>,
+    pub list: eframe::egui::Id,
+    pub rows: Vec<usize>,
 }
 
 impl Cx<'_> {
@@ -42,6 +72,12 @@ impl Cx<'_> {
 
     pub fn open(&mut self, dialog: Dialog) {
         self.asks.push(Ask::Dialog(Box::new(dialog)));
+    }
+
+    pub fn prefer(&self, change: impl FnOnce(&mut Preferences)) {
+        let mut preferences = self.state.session.preferences.clone();
+        change(&mut preferences);
+        self.send(Command::Prefer(preferences));
     }
 
     pub fn copy(&self, ctx: &eframe::egui::Context, text: &str, done: &str) {

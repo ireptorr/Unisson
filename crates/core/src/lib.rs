@@ -35,12 +35,13 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
 
-pub use crate::conductor::Command;
+pub use crate::conductor::{Command, SleepIn};
 use crate::conductor::{Conductor, Input};
 use crate::lyrics::Lyrics;
 pub use crate::lyrics::{Line, Wanted};
 pub use crate::player::{Player, Status as PlayerStatus};
 use crate::secrets::Secrets;
+pub use crate::settings::Preferences;
 use crate::settings::Settings;
 use crate::social::Link;
 pub use crate::social::Status as LinkStatus;
@@ -48,7 +49,7 @@ use crate::spotify::Auth;
 pub use crate::spotify::model;
 pub use crate::spotify::{Api, RepeatMode};
 pub use crate::spotify_jam::{Ask as SpotifyJamAsk, Member, Room, SpotifyJam, Step as SpotifyJamStep};
-pub use crate::state::{Conversation, Notice, Session, Social, State, Thread, from_shared, shareable};
+pub use crate::state::{Conversation, Devices, Notice, Session, Sleep, Social, State, Thread, from_shared, shareable};
 pub use crate::texts::Failure;
 pub use unisson_protocol as protocol;
 
@@ -106,6 +107,24 @@ impl<T> Clone for Remote<T> {
 impl<T> Remote<T> {
     pub fn get(&self) -> Option<Result<Arc<T>, Failure>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Une prise sur le cœur qui ne le maintient pas en marche.
+#[derive(Clone)]
+pub struct RemoteControl {
+    inputs: mpsc::UnboundedSender<Input>,
+    state: watch::Receiver<Arc<State>>,
+}
+
+impl RemoteControl {
+    pub fn state(&self) -> Arc<State> {
+        Arc::clone(&self.state.borrow())
+    }
+
+    /// Sans effet une fois le cœur arrêté.
+    pub fn send(&self, command: Command) {
+        let _ = self.inputs.send(Input::Command(command));
     }
 }
 
@@ -186,6 +205,11 @@ impl Core {
     pub fn send(&self, command: Command) {
         // Le chef d'orchestre vit aussi longtemps que `self`.
         let _ = self.inputs.send(Input::Command(command));
+    }
+
+    /// Pour lire l'état et commander depuis ailleurs que l'interface.
+    pub fn remote_control(&self) -> RemoteControl {
+        RemoteControl { inputs: self.inputs.clone(), state: self.state.clone() }
     }
 
     /// Lance une lecture de données sans bloquer l'interface.

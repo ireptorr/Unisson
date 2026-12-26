@@ -28,6 +28,9 @@ impl Lyrics {
         let Some(track) = &state.player.track else {
             return empty(ui, "Lance un titre pour lire ses paroles", "");
         };
+        if track.is_episode() {
+            return empty(ui, "Pas de paroles pour un podcast", "");
+        }
         if self.lines.as_ref().is_none_or(|(uri, _)| *uri != track.uri) {
             let wanted = Wanted {
                 name: track.name.clone(),

@@ -1,7 +1,7 @@
 //! Faux Spotify : juste assez de comptes, de catalogue et d'API pour les tests.
 //! Le « code » de connexion est le nom du compte, et le jeton en découle.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get as on_get, post};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -37,6 +37,20 @@ const ALBUMS: [&str; 6] = ["Rives", "Heure bleue", "Plein sud", "L'étage du des
 /// Le deuxième titre est court, pour vérifier l'enchaînement d'un jam.
 pub const SHORT_MS: u64 = 4_000;
 const LIKED: usize = 137;
+const SHOWS: [(&str, &str); 4] = [
+    ("Face B", "Radio du port"),
+    ("Le bruit des autres", "Oda Lemaire"),
+    ("Tard le soir", "Marius K"),
+    ("Une ville, un son", "Atelier Nord"),
+];
+const BOOKS: [(&str, &str); 2] = [("L'été des phares", "Jeanne Morvan"), ("Petite histoire du silence", "Paul Aubry")];
+const EPISODES: [&str; 5] =
+    ["Le studio sous la gare", "Ce que garde la bande", "Une voix au téléphone", "Le dernier disquaire", "Prendre le large"];
+const PLAYLISTS: [&str; 7] =
+    ["Route de nuit", "Pour cuisiner", "Matins lents", "Été en boucle", "Concentration", "À faire écouter à Tom", "Vieux disques"];
+const PLAYLIST_TRACKS: usize = 24;
+/// Identifiant d'une enceinte connectée au même compte.
+pub const SPEAKER: &str = "salon";
 
 fn id(kind: char, number: usize) -> String {
     format!("{kind}{number:0>21}")
@@ -63,7 +77,8 @@ impl Catalog {
         let number = number % ALBUMS.len();
         json!({
             "id": id('a', number), "uri": format!("spotify:album:{}", id('a', number)), "name": ALBUMS[number], "images": self.picture(number),
-            "artists": [self.artist(number)], "release_date": "2025-03-01",
+            "artists": [self.artist(number)], "release_date": format!("202{}-03-0{}", number % 7, number + 1),
+            "album_type": if number % 3 == 2 { "single" } else { "album" }, "label": "Disques du quai", "copyrights": [{ "text": "2025 Disques du quai" }],
         })
     }
 
@@ -74,8 +89,38 @@ impl Catalog {
         }
         json!({
             "type": "track", "id": id('t', number), "uri": uri(number), "name": NAMES[number % NAMES.len()], "artists": artists, "album": self.album(number),
-            "duration_ms": if number == 1 { SHORT_MS } else { 170_000 + number as u64 * 7_300 % 120_000 }, "is_playable": true,
+            "duration_ms": if number == 1 { SHORT_MS } else { 170_000 + number as u64 * 7_300 % 120_000 }, "is_playable": true, "explicit": number % 6 == 3, "disc_number": 1,
         })
+    }
+
+    fn show(&self, kind: char, number: usize) -> Value {
+        let (place, list) = if kind == 'b' { ("audiobook", &BOOKS[..]) } else { ("show", &SHOWS[..]) };
+        let (name, by) = list[number % list.len()];
+        json!({
+            "type": place, "id": id(kind, number), "uri": format!("spotify:show:{}", id(kind, number)), "name": name, "publisher": by,
+            "authors": if kind == 'b' { json!([{ "name": by }]) } else { json!([]) }, "images": self.picture(number + 14),
+            "description": "Chaque semaine, une chanson et l'histoire de ceux qui l'ont faite, racontée à deux voix depuis un petit studio au bord de l'eau.",
+            "total_episodes": 30,
+        })
+    }
+
+    fn episode(&self, number: usize) -> Value {
+        json!({
+            "type": "episode", "id": id('e', number), "uri": format!("spotify:episode:{}", id('e', number)),
+            "name": format!("{}. {}", 30 - number % 30, EPISODES[number % EPISODES.len()]), "duration_ms": 1_500_000 + number as u64 * 211_000 % 1_900_000,
+            "description": "On ouvre les archives, on rappelle ceux qui étaient là, et on écoute ce que le disque n'a jamais dit.",
+            "release_date": format!("2026-{:02}-14", 12 - number % 12), "images": self.picture(number + 14), "is_playable": true,
+            "resume_point": { "fully_played": number == 1, "resume_position_ms": if number == 2 { 640_000 } else { 0 } }, "show": self.show('s', 0),
+            // Le lecteur, lui, range le podcast à la place de l'album.
+            "album": { "name": SHOWS[0].0, "uri": format!("spotify:show:{}", id('s', 0)), "images": self.picture(number + 14) },
+        })
+    }
+
+    /// Titre ou épisode, d'après son adresse.
+    fn item(&self, uri: &str) -> Value {
+        let id = uri.rsplit(':').next().unwrap_or_default();
+        let number = id.get(1..).and_then(|number| number.parse().ok()).unwrap_or(0);
+        if uri.contains(":episode:") { self.episode(number) } else { self.track(number) }
     }
 
     fn tracks(&self, numbers: impl IntoIterator<Item = usize>) -> Vec<Value> {
@@ -85,22 +130,50 @@ impl Catalog {
     fn playlist(&self, number: usize, name: &str, owner: &str) -> Value {
         json!({
             "id": id('p', number), "uri": format!("spotify:playlist:{}", id('p', number)), "name": name, "images": self.picture(number + 9),
-            "owner": { "id": owner, "display_name": owner }, "collaborative": false,
+            "owner": { "id": owner, "display_name": owner }, "collaborative": false, "public": number.is_multiple_of(2),
+            "description": if number == 0 { "Pour rouler sans parler." } else { "" },
         })
     }
 
-    fn playlists(&self, me: &str) -> Vec<Value> {
-        let mut playlists: Vec<Value> =
-            ["Route de nuit", "Pour cuisiner", "Matins lents", "Été en boucle", "Concentration", "À faire écouter à Tom", "Vieux disques"]
-                .iter()
-                .enumerate()
-                .map(|(number, name)| self.playlist(number, name, me))
-                .collect();
+    fn playlists(&self, me: &str, changed: &Changed) -> Vec<Value> {
+        let mut playlists: Vec<Value> = PLAYLISTS
+            .iter()
+            .enumerate()
+            .map(|(number, name)| self.playlist(number, changed.names.get(&number).map_or(*name, String::as_str), me))
+            .collect();
         // Spotify laisse des trous à la place des playlists retirées.
         playlists.insert(1, Value::Null);
-        playlists.push(self.playlist(7, "Sélection du label", "label"));
+        playlists.push(self.playlist(LABEL, "Sélection du label", "label"));
+        if let Some(name) = changed.names.get(&CREATED) {
+            playlists.insert(0, self.playlist(CREATED, name, me));
+        }
         playlists
     }
+}
+
+/// Playlist d'un autre, en lecture seule.
+const LABEL: usize = 7;
+const CREATED: usize = 20;
+
+/// Ce que les tests ont modifié depuis le début. Commun à tous les comptes.
+#[derive(Default)]
+struct Changed {
+    names: HashMap<usize, String>,
+    lists: HashMap<usize, Vec<String>>,
+    saved: HashSet<String>,
+}
+
+impl Changed {
+    fn list(&mut self, playlist: usize) -> &mut Vec<String> {
+        self.lists.entry(playlist).or_insert_with(|| if playlist == CREATED { Vec::new() } else { (0..PLAYLIST_TRACKS).map(uri).collect() })
+    }
+}
+
+/// L'enceinte du salon, quand c'est elle qui joue.
+struct Speaker {
+    item: Value,
+    playing: bool,
+    volume: u32,
 }
 
 fn paging(items: Vec<Value>) -> Value {
@@ -122,6 +195,8 @@ struct Shared {
     calls: Mutex<Vec<String>>,
     /// Les gens du seul Jam de ce faux Spotify, l'hôte en tête. Vide : pas de Jam.
     jam: Mutex<Vec<String>>,
+    changed: Mutex<Changed>,
+    speakers: Mutex<HashMap<String, Speaker>>,
 }
 
 /// Lien d'invitation de ce Jam.
@@ -144,6 +219,8 @@ impl Spotify {
             players: Arc::clone(&players),
             calls: Mutex::default(),
             jam: Mutex::default(),
+            changed: Mutex::default(),
+            speakers: Mutex::default(),
         });
         let router = Router::new()
             .route("/api/token", post(token))
@@ -168,6 +245,16 @@ impl Spotify {
     /// Appels reçus, sous la forme « compte MÉTHODE chemin ».
     pub fn calls(&self) -> Vec<String> {
         self.shared.calls.lock().unwrap().clone()
+    }
+
+    /// Adresses contenues dans la playlist numéro `number`, dans l'ordre.
+    pub fn playlist(&self, number: usize) -> Vec<String> {
+        self.shared.changed.lock().unwrap().list(number).clone()
+    }
+
+    /// Si l'enceinte joue pour ce compte. `None` quand elle n'est pas choisie.
+    pub fn speaker(&self, name: &str) -> Option<bool> {
+        self.shared.speakers.lock().unwrap().get(name).map(|speaker| speaker.playing)
     }
 }
 
@@ -253,54 +340,188 @@ async fn api(
     };
     let path = uri.path().trim_start_matches("/v1/");
     shared.calls.lock().unwrap().push(format!("{name} {method} {path}"));
-    let catalog = &shared.catalog;
-    if method != Method::GET {
-        if path == "me/player/play" {
-            play(&shared, name, &serde_json::from_slice(&body).unwrap());
-        }
-        if path == "me/playlists" {
-            return (StatusCode::CREATED, Json(catalog.playlist(20, "Nouvelle", name))).into_response();
-        }
-        return StatusCode::NO_CONTENT.into_response();
-    }
     let parts: Vec<&str> = path.split('/').collect();
-    let number = parts.get(1).and_then(|id| id.get(1..)?.parse::<usize>().ok()).unwrap_or(0);
-    let answer = match parts.as_slice() {
+    let answer = if method == Method::GET {
+        read(&shared, name, &parts, &query)
+    } else {
+        write(&shared, name, &method, &parts, &query, &serde_json::from_slice(&body).unwrap_or(Value::Null))
+    };
+    match answer {
+        Some(Value::Null) => StatusCode::NO_CONTENT.into_response(),
+        Some(answer) => Json(answer).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn numbered(parts: &[&str]) -> usize {
+    parts.get(1).and_then(|id| id.get(1..)?.parse().ok()).unwrap_or(0)
+}
+
+fn read(shared: &Shared, name: &str, parts: &[&str], query: &HashMap<String, String>) -> Option<Value> {
+    let catalog = &shared.catalog;
+    let number = numbered(parts);
+    let mut changed = shared.changed.lock().unwrap();
+    let row = |item: Value| json!({ "item": item, "added_at": "2026-11-05T10:00:00Z" });
+    let page = |items: Vec<Value>| slice(items, query);
+    Some(match parts {
         ["me"] => json!({ "id": name, "display_name": name, "images": [] }),
-        ["me", "player", "recently-played"] => {
-            paging(catalog.tracks([0, 1, 0, 2, 3, 6, 7, 8]).into_iter().map(|track| json!({ "track": track })).collect())
+        ["me", "player"] => {
+            let speakers = shared.speakers.lock().unwrap();
+            let Some(speaker) = speakers.get(name) else { return Some(Value::Null) };
+            json!({ "device": device(SPEAKER, true, speaker.volume), "item": speaker.item, "is_playing": speaker.playing, "progress_ms": 30_000 })
         }
-        ["me", "top", "tracks"] => paging(catalog.tracks(4..16)),
-        ["me", "top", "artists"] => paging((0..7).map(|number| catalog.artist(number)).collect()),
-        ["me", "playlists"] => paging(catalog.playlists(name)),
-        ["me", "tracks"] => slice(catalog.tracks(0..LIKED).into_iter().map(|track| json!({ "track": track })).collect(), &query),
-        ["me", "albums"] => paging((0..5).map(|number| json!({ "album": catalog.album(number) })).collect()),
-        ["me", "following"] => json!({ "artists": paging((0..3).map(|number| catalog.artist(number)).collect()) }),
-        ["me", "library", "contains"] => query["uris"].split(',').map(|_| false).collect(),
+        ["me", "player", "devices"] => {
+            let speaker = shared.speakers.lock().unwrap().get(name).map(|speaker| speaker.volume);
+            json!({ "devices": [device("appareil", speaker.is_none(), 70), device(SPEAKER, speaker.is_some(), speaker.unwrap_or(40))] })
+        }
+        ["me", "player", "recently-played"] => page(
+            catalog
+                .tracks([0, 1, 0, 2, 3, 6, 7, 8])
+                .into_iter()
+                .map(|track| json!({ "track": track, "played_at": "2026-12-26T09:12:00Z" }))
+                .collect(),
+        ),
+        ["me", "top", "tracks"] => page(catalog.tracks(4..16)),
+        ["me", "top", "artists"] => page((0..7).map(|number| catalog.artist(number)).collect()),
+        ["me", "playlists"] => page(catalog.playlists(name, &changed)),
+        ["me", "tracks"] => {
+            page(catalog.tracks(0..LIKED).into_iter().map(|track| json!({ "track": track, "added_at": "2026-10-02T08:00:00Z" })).collect())
+        }
+        ["me", "albums"] => page((0..5).map(|number| json!({ "album": catalog.album(number) })).collect()),
+        ["me", "shows"] => page((0..3).map(|number| json!({ "show": catalog.show('s', number) })).collect()),
+        ["me", "audiobooks"] => page(vec![catalog.show('b', 0)]),
+        ["me", "episodes"] => page((3..6).map(|number| json!({ "episode": catalog.episode(number) })).collect()),
+        ["me", "following"] => json!({ "artists": page((0..3).map(|number| catalog.artist(number)).collect()) }),
+        ["me", "library", "contains"] => query["uris"].split(',').map(|uri| changed.saved.contains(uri)).collect(),
         ["me", "player", "queue"] => json!({ "queue": catalog.tracks(1..9) }),
-        ["playlists", _] if number == 7 => catalog.playlist(7, "Sélection du label", "label"),
-        ["playlists", _] => catalog.playlists(name).remove(if number == 0 { 0 } else { number + 1 }),
-        ["playlists", _, "items"] => slice(catalog.tracks(0..24).into_iter().map(|track| json!({ "item": track })).collect(), &query),
+        ["playlists", _] if number == LABEL => catalog.playlist(LABEL, "Sélection du label", "label"),
+        ["playlists", _] => {
+            catalog.playlist(number, changed.names.get(&number).map_or(PLAYLISTS[number % PLAYLISTS.len()], String::as_str), name)
+        }
+        ["playlists", _, "items"] => page(changed.list(number).iter().map(|uri| row(catalog.item(uri))).collect()),
+        ["tracks", _] => catalog.track(number),
+        ["episodes", _] => catalog.episode(number),
         ["albums", _] => {
             let mut album = catalog.album(number);
             album["tracks"] = paging(catalog.tracks(0..9));
             album
         }
         ["artists", _] => catalog.artist(number),
-        ["artists", _, "albums"] => paging((0..6).map(|number| catalog.album(number)).collect()),
-        ["search"] => json!({
-            "tracks": paging(catalog.tracks(0..4)), "artists": paging((0..4).map(|number| catalog.artist(number)).collect()),
-            "albums": paging((0..4).map(|number| catalog.album(number)).collect()), "playlists": paging(vec![Value::Null]),
-        }),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    Json(answer).into_response()
+        ["artists", _, "albums"] => {
+            let groups = &query["include_groups"];
+            page(catalog_albums(catalog).into_iter().filter(|album| groups.contains(album["album_type"].as_str().unwrap())).collect())
+        }
+        ["shows", id] | ["audiobooks", id] => catalog.show(id.chars().next()?, number),
+        ["shows", _, "episodes"] | ["audiobooks", _, "chapters"] => page((0..30).map(|number| catalog.episode(number)).collect()),
+        ["search"] => {
+            let all: [(&str, Vec<Value>); 7] = [
+                ("track", catalog.tracks(0..35)),
+                ("artist", (0..7).map(|number| catalog.artist(number)).collect()),
+                ("album", catalog_albums(catalog)),
+                ("playlist", vec![Value::Null, catalog.playlist(LABEL, "Sélection du label", "label")]),
+                ("show", (0..4).map(|number| catalog.show('s', number)).collect()),
+                ("audiobook", (0..2).map(|number| catalog.show('b', number)).collect()),
+                ("episode", (0..12).map(|number| catalog.episode(number)).collect()),
+            ];
+            let wanted: Vec<&str> = query["type"].split(',').collect();
+            all.into_iter()
+                .filter(|(kind, _)| wanted.contains(kind))
+                .map(|(kind, items)| (format!("{kind}s"), page(items)))
+                .collect::<Map<_, _>>()
+                .into()
+        }
+        _ => return None,
+    })
 }
 
-fn play(shared: &Shared, name: &str, order: &Value) {
-    let uris: Vec<&str> = order["uris"].as_array().map(|uris| uris.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    let number = |uri: &str| uri.rsplit(':').next().and_then(|id| id[1..].parse().ok()).unwrap_or(0);
-    let tracks = if uris.is_empty() { shared.catalog.tracks(0..24) } else { shared.catalog.tracks(uris.into_iter().map(number)) };
+fn catalog_albums(catalog: &Catalog) -> Vec<Value> {
+    (0..ALBUMS.len()).map(|number| catalog.album(number)).collect()
+}
+
+fn device(id: &str, active: bool, volume: u32) -> Value {
+    let (name, kind) = if id == SPEAKER { ("Enceinte du salon", "Speaker") } else { ("Unisson", "Computer") };
+    json!({ "id": id, "name": name, "type": kind, "is_active": active, "is_restricted": false, "volume_percent": volume, "supports_volume": true })
+}
+
+fn write(shared: &Shared, name: &str, method: &Method, parts: &[&str], query: &HashMap<String, String>, order: &Value) -> Option<Value> {
+    let number = numbered(parts);
+    let mut changed = shared.changed.lock().unwrap();
+    let mut speakers = shared.speakers.lock().unwrap();
+    match (method.as_str(), parts) {
+        ("POST", ["me", "playlists"]) => {
+            let title = order["name"].as_str().unwrap();
+            changed.names.insert(CREATED, title.to_owned());
+            return Some(shared.catalog.playlist(CREATED, title, name));
+        }
+        ("PUT", ["playlists", _]) => {
+            changed.names.extend(order["name"].as_str().map(|title| (number, title.to_owned())));
+        }
+        ("POST", ["playlists", _, "items"]) => {
+            let uris = order["uris"].as_array().unwrap().iter().map(|uri| uri.as_str().unwrap().to_owned());
+            changed.list(number).extend(uris);
+        }
+        ("DELETE", ["playlists", _, "items"]) => {
+            let gone: Vec<&str> = order["items"].as_array().unwrap().iter().map(|item| item["uri"].as_str().unwrap()).collect();
+            changed.list(number).retain(|uri| !gone.contains(&uri.as_str()));
+        }
+        ("PUT", ["playlists", _, "items"]) => {
+            let place = |name: &str| usize::try_from(order[name].as_u64().unwrap()).unwrap();
+            let (from, before) = (place("range_start"), place("insert_before"));
+            let list = changed.list(number);
+            let moved = list.remove(from);
+            list.insert(if before > from { before - 1 } else { before }, moved);
+        }
+        ("PUT", ["me", "library"]) => changed.saved.extend(query["uris"].split(',').map(str::to_owned)),
+        ("DELETE", ["me", "library"]) => changed.saved.retain(|uri| !query["uris"].split(',').any(|gone| gone == uri)),
+        ("PUT", ["me", "player"]) => {
+            if order["device_ids"][0] == SPEAKER {
+                let player = shared.players.lock().unwrap().get(name).cloned();
+                let current = player.as_ref().and_then(|player| player.sound()).map_or_else(|| uri(0), |(current, ..)| current);
+                if let Some(player) = player {
+                    player.silence();
+                }
+                speakers.insert(name.to_owned(), Speaker { item: shared.catalog.item(&current), playing: true, volume: 40 });
+            } else if let Some(speaker) = speakers.remove(name)
+                && let Some(player) = shared.players.lock().unwrap().get(name)
+            {
+                player.load(vec![speaker.item], 0, Duration::from_secs(30));
+            }
+        }
+        ("PUT" | "POST", ["me", "player", order_name]) if query.get("device_id").is_some_and(|device| device == SPEAKER) => {
+            let speaker = speakers.get_mut(name)?;
+            match *order_name {
+                "pause" => speaker.playing = false,
+                "play" => {
+                    speaker.playing = true;
+                    if let Some(uri) = order["offset"]["uri"].as_str().or_else(|| order["uris"][0].as_str()) {
+                        speaker.item = shared.catalog.item(uri);
+                    }
+                }
+                "volume" => speaker.volume = query["volume_percent"].parse().unwrap(),
+                _ => {}
+            }
+        }
+        ("PUT", ["me", "player", "play"]) => {
+            speakers.remove(name);
+            play(shared, &mut changed, name, order);
+        }
+        _ => {}
+    }
+    Some(Value::Null)
+}
+
+fn play(shared: &Shared, changed: &mut Changed, name: &str, order: &Value) {
+    let uris: Vec<String> = match (order["uris"].as_array(), order["context_uri"].as_str()) {
+        (Some(uris), _) => uris.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        (None, Some(context)) if context.contains(":playlist:") => {
+            changed.list(context.rsplit(':').next().and_then(|id| id[1..].parse().ok()).unwrap_or(0)).clone()
+        }
+        (None, Some(context)) if context.contains(":show:") => {
+            (0..5).map(|number| format!("spotify:episode:{}", id('e', number))).collect()
+        }
+        _ => (0..PLAYLIST_TRACKS).map(uri).collect(),
+    };
+    let tracks: Vec<Value> = uris.iter().map(|uri| shared.catalog.item(uri)).collect();
     let start = order["offset"]["uri"].as_str().and_then(|start| tracks.iter().position(|track| track["uri"] == start)).unwrap_or(0);
     let position = Duration::from_millis(order["position_ms"].as_u64().unwrap_or(0));
     let player = shared.players.lock().unwrap().get(name).cloned();

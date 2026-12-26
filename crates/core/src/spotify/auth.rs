@@ -1,5 +1,6 @@
 //! Connexion OAuth avec PKCE : aucun secret d'application.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,8 @@ use crate::settings::Settings;
 
 const SCOPES: &str = "streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state \
 user-read-currently-playing user-read-recently-played user-top-read user-library-read user-library-modify user-follow-read \
-user-follow-modify playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private";
+user-follow-modify playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private \
+ugc-image-upload user-read-playback-position";
 /// Un jeton est renouvelé un peu avant sa fin, pour ne pas expirer en route.
 const MARGIN: Duration = Duration::from_secs(60);
 
@@ -37,6 +39,8 @@ pub struct Auth {
     pending: Mutex<Option<Pending>>,
     /// Verrou asynchrone : dix appels simultanés ne déclenchent qu'un renouvellement.
     access: tokio::sync::Mutex<Option<Access>>,
+    /// Compte connecté par une version qui demandait moins d'autorisations.
+    outdated: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +48,7 @@ struct Tokens {
     access_token: String,
     expires_in: u64,
     refresh_token: Option<String>,
+    scope: Option<String>,
 }
 
 fn secret_name(client_id: &str) -> String {
@@ -73,6 +78,7 @@ impl Auth {
             client_id: Mutex::new(client_id),
             pending: Mutex::new(None),
             access: tokio::sync::Mutex::new(None),
+            outdated: AtomicBool::new(false),
         }
     }
 
@@ -87,6 +93,11 @@ impl Auth {
     pub async fn set_client_id(&self, id: String) {
         *self.access.lock().await = None;
         *self.client_id.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+    }
+
+    /// Il manque une autorisation que seule une nouvelle connexion peut donner.
+    pub fn outdated(&self) -> bool {
+        self.outdated.load(Ordering::Relaxed)
     }
 
     pub fn logged_in(&self) -> bool {
@@ -175,6 +186,10 @@ impl Auth {
         let tokens: Tokens = response.json().await?;
         if let Some(refresh) = &tokens.refresh_token {
             self.secrets.save(&secret_name(client_id), refresh);
+        }
+        if let Some(granted) = &tokens.scope {
+            let granted: Vec<_> = granted.split_whitespace().collect();
+            self.outdated.store(SCOPES.split_whitespace().any(|scope| !granted.contains(&scope)), Ordering::Relaxed);
         }
         let lifetime = Duration::from_secs(tokens.expires_in).saturating_sub(MARGIN);
         Ok(Access { token: tokens.access_token, until: Instant::now() + lifetime })
