@@ -79,7 +79,7 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, friend: &SpotifyFriend) {
     widgets::avatar(ui, cx, pos2(rect.left() + PAD + 22.0, middle), 40.0, &person, false, PANEL);
     let left = rect.left() + PAD + 54.0;
     let width = rect.right() - PAD - left;
-    let when = ago(friend.at, cx.state.social.server_now());
+    let when = if friend.at == 0 { String::new() } else { ago(friend.at, cx.state.social.server_now()) };
     let name = paint_line(ui, pos2(left, middle - 10.0), &friend.name, strong(14.5), TEXT, width - 84.0);
     paint_line(ui, pos2(left + name + 8.0, middle - 9.5), &when, body(12.5), SOFT, width - name - 8.0);
     let words = if friend.artist.is_empty() { friend.track.clone() } else { format!("{} · {}", friend.track, friend.artist) };

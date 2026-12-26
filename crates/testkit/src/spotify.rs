@@ -230,7 +230,10 @@ impl Spotify {
             .route("/image/{number}", on_get(image))
             .route("/social-connect/v2/sessions/{*path}", axum::routing::any(jam))
             .route("/url-dispenser/v1/generate-url", post(|| async { Json(json!({ "shareable_url": JAM_SHORT_LINK })) }))
-            .route("/presence-view/v1/buddylist", on_get(buddies))
+            .route("/listening-activity/v1/feed", post(listening))
+            .route("/user-profile-view/v3/profile/{id}", on_get(profile))
+            .route("/metadata/4/track/{gid}", on_get(metadata))
+            .route("/presence-view/v1/buddylist", on_get(|| async { Json(json!({ "friends": [] })) }))
             .route("/v1/{*path}", axum::routing::any(api))
             .with_state(Arc::clone(&shared));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -296,17 +299,42 @@ async fn jam(State(shared): State<Arc<Shared>>, method: Method, Path(path): Path
     .into_response()
 }
 
-/// Les gens suivis dans l'application de Spotify.
-async fn buddies() -> Json<Value> {
-    let friend = |name: &str, number: usize, minutes: u64| {
-        let now = u64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+/// « Activité d'écoute » : des identifiants, et des noms à lire ailleurs. L'ancienne liste reste vide.
+async fn listening() -> Json<Value> {
+    let listen = |name: &str, number: usize, minutes: u64| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
         json!({
-            "timestamp": now - minutes * 60_000,
-            "user": { "uri": format!("spotify:user:{name}"), "name": name },
-            "track": { "uri": uri(number), "name": NAMES[number], "artist": { "uri": "spotify:artist:x", "name": ARTISTS[number] } },
+            "userEntity": { "uri": format!("spotify:user:{name}") },
+            "followEntity": { "following": true },
+            "trackEntity": { "uri": uri(number) },
+            "timestamp": now - minutes * 60,
         })
     };
-    Json(json!({ "friends": [friend("Zoé", 3, 95), friend("Malik", 5, 2)] }))
+    Json(json!({ "items": [listen("zoé", 3, 95), listen("malik", 5, 2)] }))
+}
+
+async fn profile(Path(id): Path<String>) -> Json<Value> {
+    let mut letters = id.chars();
+    let name: String = letters.next().unwrap().to_uppercase().chain(letters).collect();
+    Json(json!({ "uri": format!("spotify:user:{id}"), "name": name }))
+}
+
+/// Les adresses internes nomment les titres en hexadécimal.
+async fn metadata(Path(gid): Path<String>) -> Response {
+    let value = |uri: String| {
+        uri["spotify:track:".len()..].bytes().fold(0_u128, |sum, byte| {
+            let digit = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'z' => byte - b'a' + 10,
+                _ => byte - b'A' + 36,
+            };
+            sum.wrapping_mul(62).wrapping_add(digit.into())
+        })
+    };
+    match (0..NAMES.len()).find(|&number| format!("{:032x}", value(uri(number))) == gid) {
+        Some(number) => Json(json!({ "name": NAMES[number], "artist": [{ "name": ARTISTS[number] }] })).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn token(body: String) -> Json<Value> {

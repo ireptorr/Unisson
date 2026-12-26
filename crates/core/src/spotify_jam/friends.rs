@@ -1,10 +1,14 @@
 //! L'activité des amis Spotify : les gens suivis qui la partagent depuis leur application.
 //!
-//! La liste vient de l'ancienne adresse, la seule dont la forme est connue. Spotify en a une
-//! plus complète, dont on ne note ici que la forme, pour savoir la lire un jour.
+//! « Activité d'écoute » de l'application officielle vient d'une nouvelle adresse, qui ne donne que des
+//! identifiants. Sa forme n'est décrite nulle part : on y cherche ce qu'il faut sans dépendre des noms
+//! de champs. L'ancienne adresse, souvent incomplète, sert de secours.
 
+use librespot_core::SpotifyId;
 use serde::Deserialize;
 use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 const FEED_DEPTH: usize = 7;
 pub const LIST: &str = "/presence-view/v1/buddylist";
@@ -59,8 +63,122 @@ struct RawTrack {
     artist: Option<Named>,
 }
 
+/// Une écoute de la nouvelle liste, avant de connaître les noms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listen {
+    pub user: String,
+    pub track_uri: String,
+    /// 0 quand la réponse n'en dit rien.
+    pub at: u64,
+}
+
+/// Une valeur de date, en millisecondes : secondes, millisecondes ou texte ISO.
+fn date(value: &Value) -> Option<u64> {
+    let number = match value {
+        Value::Number(number) => number.as_u64()?,
+        Value::String(text) => match text.parse() {
+            Ok(number) => number,
+            Err(_) => u64::try_from(OffsetDateTime::parse(text, &Rfc3339).ok()?.unix_timestamp()).ok()?,
+        },
+        _ => return None,
+    };
+    match number {
+        // De 2001 à 2286, en secondes puis en millisecondes.
+        1_000_000_000..10_000_000_000 => Some(number * 1000),
+        1_000_000_000_000..10_000_000_000_000 => Some(number),
+        _ => None,
+    }
+}
+
+/// Parcourt toute la valeur, en disant si l'on est sous un champ de date.
+fn visit<'a>(value: &'a Value, dated: bool, see: &mut impl FnMut(&'a Value, bool)) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                let name_dated = name.to_ascii_lowercase().contains("time") || name.ends_with("At") || name.ends_with("_at");
+                visit(value, dated || name_dated, see);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| visit(item, dated, see)),
+        leaf => see(leaf, dated),
+    }
+}
+
+fn listen(item: &Value) -> Option<Listen> {
+    let (mut user, mut track, mut at) = (None, None, 0);
+    visit(item, false, &mut |leaf, dated| {
+        if let Some(text) = leaf.as_str() {
+            if let Some(id) = text.strip_prefix("spotify:user:").filter(|id| !id.is_empty() && !id.contains(':')) {
+                user.get_or_insert(id);
+            } else if text.starts_with("spotify:track:") || text.starts_with("spotify:episode:") {
+                track.get_or_insert(text);
+            }
+        }
+        if dated {
+            at = at.max(date(leaf).unwrap_or(0));
+        }
+    });
+    Some(Listen { user: user?.to_owned(), track_uri: track?.to_owned(), at })
+}
+
+/// Les écoutes de la nouvelle liste, une par personne, la plus récente d'abord.
+pub fn listens(feed: &Value) -> Vec<Listen> {
+    fn collect(value: &Value, out: &mut Vec<Listen>) {
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    match listen(item) {
+                        Some(found) => out.push(found),
+                        None => collect(item, out),
+                    }
+                }
+            }
+            Value::Object(fields) => fields.values().for_each(|value| collect(value, out)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    collect(feed, &mut found);
+    found.sort_by_key(|listen| std::cmp::Reverse(listen.at));
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|listen| seen.insert(listen.user.clone()));
+    found
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Person {
+    pub name: Option<String>,
+    pub image_url: Option<String>,
+}
+
+pub fn person_path(id: &str) -> String {
+    // L'identifiant vient de Spotify, mais reste un texte libre dans une adresse.
+    let id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+    format!("/user-profile-view/v3/profile/{id}?playlist_limit=0&artist_limit=0")
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Song {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub artist: Vec<SongArtist>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SongArtist {
+    pub name: String,
+}
+
+/// Où lire le nom d'un titre ou d'un épisode, d'après son adresse `spotify:`.
+pub fn song_path(uri: &str) -> Option<String> {
+    let (kind, id) = uri.strip_prefix("spotify:")?.split_once(':')?;
+    let id = SpotifyId::from_base62(id).ok()?.to_base16().ok()?;
+    matches!(kind, "track" | "episode").then(|| format!("/metadata/4/{kind}/{id}"))
+}
+
 impl RawList {
-    pub fn friends(self) -> Friends {
+    pub fn friends(self) -> Vec<SpotifyFriend> {
         let mut friends: Vec<SpotifyFriend> = self
             .friends
             .into_iter()
@@ -77,7 +195,7 @@ impl RawList {
             })
             .collect();
         friends.sort_by_key(|friend| std::cmp::Reverse(friend.at));
-        Friends::Known(friends)
+        friends
     }
 }
 
@@ -121,6 +239,40 @@ pub fn shape(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lit_l_ancienne_liste() {
+        let list: RawList = serde_json::from_value(serde_json::json!({ "friends": [{
+            "timestamp": 1_798_292_000_000_u64,
+            "user": { "uri": "spotify:user:zoe", "name": "Zoé" },
+            "track": { "uri": "spotify:track:x", "name": "Pluie", "artist": { "uri": "spotify:artist:y", "name": "Oda" } },
+        }] }))
+        .unwrap();
+        let [friend] = &list.friends()[..] else { panic!() };
+        assert_eq!((friend.id.as_str(), friend.track.as_str(), friend.artist.as_str()), ("zoe", "Pluie", "Oda"));
+    }
+
+    #[test]
+    fn lit_la_nouvelle_liste_sans_connaitre_ses_champs() {
+        let (track, other) = ("spotify:track:4uLU6hMCjMI75M1A2tKUQC", "spotify:track:1301WleyT98MSxVHPZCA6M");
+        let feed = serde_json::json!({
+            "items": [
+                { "userEntity": { "uri": "spotify:user:tom" }, "followEntity": { "following": true },
+                  "listen": { "uri": track, "context": "spotify:playlist:37i9dQ", "timestamp": "1798292000" } },
+                { "user": "spotify:user:zoe", "content": [{ "uri": other }], "playedAt": "2026-12-26T14:00:00Z", "durationMs": 1_798_293_999_000_u64 },
+                { "user": "spotify:user:tom", "track": other, "time": { "seconds": 1_798_000_000 } },
+                { "user": "spotify:user:sans-titre" },
+            ],
+        });
+        let found = listens(&feed);
+        assert_eq!(
+            found.iter().map(|listen| (listen.user.as_str(), listen.track_uri.as_str(), listen.at)).collect::<Vec<_>>(),
+            [("zoe", other, 1_798_293_600_000), ("tom", track, 1_798_292_000_000),]
+        );
+        assert!(listens(&serde_json::json!({ "items": [] })).is_empty());
+        assert!(song_path(track).is_some_and(|path| path.starts_with("/metadata/4/track/") && path.len() == 50));
+        assert_eq!(song_path("spotify:track:trop-court"), None);
+    }
 
     #[test]
     fn la_forme_ne_dit_rien_des_gens() {
