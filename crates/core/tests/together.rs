@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use testkit::{Person, World, uri};
+use testkit::{JAM_LINK, Person, World, uri};
 use unisson_core::model::Track;
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
-use unisson_core::{Command, LinkStatus, Remote};
+use unisson_core::{Command, LinkStatus, Remote, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -178,4 +178,49 @@ fn un_jam_garde_tout_le_monde_au_meme_endroit() {
     lea.social(ClientMessage::LeaveJam);
     tom.wait("devient hôte", |state| state.social.is_host());
     noticed(&tom, "hôte du jam");
+}
+
+#[test]
+fn rejoint_un_jam_de_l_appli_spotify() {
+    let world = World::new();
+    let lea = world.person("lea");
+    let internal = || world.spotify.calls().iter().filter(|call| call.contains("social-connect")).count();
+    world.spotify.start_jam("tom");
+
+    // Sans accord, rien ne part vers les adresses internes.
+    lea.core.send(Command::SpotifyJam(Ask::Join(JAM_LINK.into())));
+    lea.core.send(Command::Notify("repère".into()));
+    noticed(&lea, "repère");
+    assert_eq!((lea.core.state().spotify_jam.step, internal()), (Step::Off, 0));
+
+    lea.core.send(Command::AllowSpotifyJams(true));
+    lea.wait("connexion à faire", |state| state.spotify_jam.step == Step::LoggedOut);
+    lea.core.send(Command::SpotifyJam(Ask::Login));
+    world.approve_jams(&lea);
+    lea.wait("prête", |state| state.spotify_jam.step == Step::Ready);
+
+    lea.core.send(Command::SpotifyJam(Ask::Join("https://exemple.fr/autre-chose".into())));
+    noticed(&lea, "lien est incomplet");
+    lea.core.send(Command::SpotifyJam(Ask::Join(JAM_LINK.into())));
+    let state = lea.wait("dans le Jam", |state| state.spotify_jam.room.is_some());
+    let room = state.spotify_jam.room.as_ref().unwrap();
+    assert!(!room.host);
+    assert_eq!(room.members.iter().map(|member| member.name.as_str()).collect::<Vec<_>>(), ["tom", "lea"]);
+    // Spotify apprend quel appareil doit jouer le Jam.
+    assert!(world.spotify.calls().iter().any(|call| call.contains("/join/") && call.contains("local_device_id=")));
+
+    lea.core.send(Command::SpotifyJam(Ask::Leave));
+    lea.wait("sortie", |state| state.spotify_jam.room.is_none() && state.spotify_jam.step == Step::Ready);
+
+    // Un Jam terminé ailleurs disparaît aussi d'ici.
+    lea.core.send(Command::SpotifyJam(Ask::Join(JAM_LINK.into())));
+    lea.wait("de retour", |state| state.spotify_jam.room.is_some());
+    world.spotify.end_jam();
+    std::thread::sleep(3 * SECOND);
+    lea.wait("fin vue", |state| state.spotify_jam.room.is_none());
+
+    lea.core.send(Command::AllowSpotifyJams(false));
+    lea.wait("accord retiré", |state| state.spotify_jam.step == Step::Off);
+    lea.core.send(Command::AllowSpotifyJams(true));
+    lea.wait("connexion oubliée", |state| state.spotify_jam.step == Step::LoggedOut);
 }

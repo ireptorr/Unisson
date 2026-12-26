@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use testkit::{Person, World, uri};
+use testkit::{JAM_LINK, Person, World, uri};
 use unisson_app::App;
 use unisson_core::model::Track;
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
-use unisson_core::{Command, Core, State};
+use unisson_core::{Command, Core, SpotifyJamAsk, State};
 
 struct Window {
     harness: Harness<'static, App>,
@@ -283,4 +283,38 @@ fn vit_avec_ses_amis() {
     window.click("Accueil");
     window.see("Écouté récemment");
     window.capture("28-petite-fenetre");
+}
+
+#[test]
+fn rejoint_un_jam_de_l_appli_spotify() {
+    let world = World::new();
+    let (lea, nina) = (world.person("lea"), world.person("nina"));
+
+    let mut window = Window::open(nina.core);
+    // Assez haute pour que toute la page des réglages soit visible.
+    window.harness.set_size(vec2(1280.0, 1100.0));
+    window.click("Réglages");
+    window.see("J'accepte le risque, activer");
+    window.capture("30-jam-spotify-reglages");
+    window.click("J'accepte le risque, activer");
+    window.see("Désactiver et oublier la connexion");
+    window.click("Jam");
+    window.see("Se connecter pour les Jams");
+    window.capture("31-jam-spotify-connexion");
+
+    lea.core.send(Command::AllowSpotifyJams(true));
+    lea.core.send(Command::SpotifyJam(SpotifyJamAsk::Login));
+    world.approve_jams(&lea);
+    world.spotify.start_jam("tom");
+    let mut window = Window::open(lea.core);
+    window.click("Jam");
+    window.write("Lien du Jam Spotify", JAM_LINK);
+    window.capture("32-jam-spotify-lien");
+    window.click("Rejoindre ce Jam");
+    window.see("Quitter le Jam Spotify");
+    window.capture("33-jam-spotify");
+    window.click("Écouter dans Unisson");
+    window.until("lecture amenée ici", |_| world.spotify.calls().iter().any(|call| call == "lea PUT me/player"));
+    window.click("Quitter le Jam Spotify");
+    window.see("Lien du Jam Spotify");
 }

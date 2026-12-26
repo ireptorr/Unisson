@@ -7,6 +7,7 @@ mod library;
 mod lyrics;
 mod search;
 mod settings;
+mod spotify_jam;
 pub mod welcome;
 
 use eframe::egui::{Frame, Id, Margin, ScrollArea, Ui, UiBuilder, vec2};

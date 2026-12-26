@@ -340,6 +340,11 @@ impl Api {
         Ok(())
     }
 
+    /// Déplace la lecture du compte vers `device`, sans changer ce qui joue.
+    pub async fn transfer(&self, device: &str) -> Result<()> {
+        self.write(Method::PUT, "/v1/me/player", &[], Some(json!({ "device_ids": [device], "play": true }))).await
+    }
+
     pub async fn shuffle(&self, device: &str, on: bool) -> Result<()> {
         self.write(Method::PUT, "/v1/me/player/shuffle", &[("state", if on { "true" } else { "false" }), ("device_id", device)], None).await
     }

@@ -8,6 +8,7 @@
 //! - [`player`] : le lecteur officiel, piloté dans une page invisible ;
 //! - [`social`] : liaison avec le serveur d'amis, de messages et de jams ;
 //! - [`jam`] : ce que le lecteur doit faire pour rester avec les autres ;
+//! - [`spotify_jam`] : les Jams de Spotify, par ses adresses internes, seulement si l'utilisateur l'accepte ;
 //! - [`local`] : le petit serveur local qui sert cette page et le retour de connexion.
 
 mod conductor;
@@ -20,6 +21,7 @@ mod secrets;
 mod settings;
 mod social;
 mod spotify;
+mod spotify_jam;
 mod state;
 mod texts;
 
@@ -45,6 +47,7 @@ pub use crate::social::Status as LinkStatus;
 use crate::spotify::Auth;
 pub use crate::spotify::model;
 pub use crate::spotify::{Api, RepeatMode};
+pub use crate::spotify_jam::{Ask as SpotifyJamAsk, Member, Room, SpotifyJam, Step as SpotifyJamStep};
 pub use crate::state::{Conversation, Notice, Session, Social, State, Thread, from_shared, shareable};
 pub use crate::texts::Failure;
 pub use unisson_protocol as protocol;
@@ -60,6 +63,8 @@ pub struct Config {
     pub spotify_accounts: String,
     pub spotify_api: String,
     pub lyrics_api: String,
+    /// Remplace les adresses internes de Spotify pendant les tests.
+    pub spotify_jams: Option<String>,
     /// Ouvre une adresse dans le navigateur de l'utilisateur.
     pub browser: fn(&str) -> std::io::Result<()>,
 }
@@ -78,6 +83,7 @@ impl Config {
             spotify_accounts: var("UNISSON_SPOTIFY_ACCOUNTS", "https://accounts.spotify.com"),
             spotify_api: var("UNISSON_SPOTIFY_API", "https://api.spotify.com"),
             lyrics_api: var("UNISSON_LYRICS_API", "https://lrclib.net"),
+            spotify_jams: std::env::var("UNISSON_SPOTIFY_JAMS").ok(),
             browser: |url| open::that_detached(url),
         })
     }
@@ -140,17 +146,24 @@ impl Core {
         let (inputs, inbox) = mpsc::unbounded_channel();
         let settings = Arc::new(Settings::load(&config.data));
         let secrets = Arc::new(Secrets::new(&config.data));
-        let auth =
-            Arc::new(Auth::new(http.clone(), Arc::clone(&secrets), &settings, config.spotify_accounts, format!("{origin}/callback")));
+        let auth = Arc::new(Auth::new(
+            http.clone(),
+            Arc::clone(&secrets),
+            &settings,
+            config.spotify_accounts.clone(),
+            format!("{origin}/callback"),
+        ));
         let api = Arc::new(Api::new(http.clone(), Arc::clone(&auth), config.spotify_api.clone()));
-        let link = Link::start(http.clone(), Arc::clone(&auth), secrets, Arc::clone(&settings), inputs.clone());
+        let link = Link::start(http.clone(), Arc::clone(&auth), Arc::clone(&secrets), Arc::clone(&settings), inputs.clone());
         let key = random::secret();
+        let jam_auth = Arc::new(spotify_jam::auth(http.clone(), Arc::clone(&secrets), config.spotify_accounts, &origin));
+        let jams = spotify_jam::start(Arc::clone(&jam_auth), http.clone(), config.spotify_jams, inputs.clone());
 
         let conductor =
-            Conductor::new(Arc::clone(&auth), Arc::clone(&api), link, settings, inputs.clone(), Arc::clone(&wake), config.browser);
+            Conductor::new(Arc::clone(&auth), Arc::clone(&api), link, jams, settings, inputs.clone(), Arc::clone(&wake), config.browser);
         let state = conductor.watch();
         tokio::spawn(conductor.run(inbox));
-        tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, inputs.clone()));
+        tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, jam_auth, inputs.clone()));
         drop(inside);
         Ok(Self {
             runtime: Some(runtime),

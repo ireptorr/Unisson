@@ -32,6 +32,7 @@ pub struct Auth {
     secrets: Arc<Secrets>,
     accounts: String,
     redirect: String,
+    scopes: &'static str,
     client_id: Mutex<Option<String>>,
     pending: Mutex<Option<Pending>>,
     /// Verrou asynchrone : dix appels simultanés ne déclenchent qu'un renouvellement.
@@ -51,12 +52,25 @@ fn secret_name(client_id: &str) -> String {
 
 impl Auth {
     pub fn new(http: reqwest::Client, secrets: Arc<Secrets>, settings: &Settings, accounts: String, redirect: String) -> Self {
+        Self::for_client(http, secrets, settings.get().client_id, SCOPES, accounts, redirect)
+    }
+
+    /// Connexion au nom d'une autre application, gardée à part de celle de l'utilisateur.
+    pub fn for_client(
+        http: reqwest::Client,
+        secrets: Arc<Secrets>,
+        client_id: Option<String>,
+        scopes: &'static str,
+        accounts: String,
+        redirect: String,
+    ) -> Self {
         Self {
             http,
             secrets,
             accounts,
             redirect,
-            client_id: Mutex::new(settings.get().client_id),
+            scopes,
+            client_id: Mutex::new(client_id),
             pending: Mutex::new(None),
             access: tokio::sync::Mutex::new(None),
         }
@@ -90,7 +104,7 @@ impl Auth {
                 ("client_id", client_id.as_str()),
                 ("response_type", "code"),
                 ("redirect_uri", &self.redirect),
-                ("scope", SCOPES),
+                ("scope", self.scopes),
                 ("state", &state),
                 ("code_challenge_method", "S256"),
                 ("code_challenge", &challenge),

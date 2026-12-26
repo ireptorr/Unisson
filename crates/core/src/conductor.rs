@@ -16,6 +16,7 @@ use crate::settings::{self, Settings};
 use crate::social::{Link, Status};
 use crate::spotify::model::Track;
 use crate::spotify::{Api, Auth, Error, Play, RepeatMode};
+use crate::spotify_jam::{Ask, SpotifyJam};
 use crate::state::{Conversation, Notice, Social, State, shareable};
 use crate::texts::{self, Failure, HOST_ONLY, OFFLINE};
 
@@ -101,6 +102,11 @@ pub enum Command {
     LoadOlder(String),
     /// Montre une phrase brève, comme les autres avis.
     Notify(String),
+    /// Accepte ou retire les Jams de Spotify, dont l'accès n'est pas officiel.
+    AllowSpotifyJams(bool),
+    SpotifyJam(Ask),
+    /// Fait jouer ici ce que Spotify joue sur un autre appareil du compte.
+    ListenHere,
 }
 
 pub enum Input {
@@ -117,6 +123,8 @@ pub enum Input {
     Saved { uri: String, saved: bool },
     Shuffled(bool),
     Repeated(RepeatMode),
+    SpotifyJam(SpotifyJam),
+    SpotifyJamLoggedIn,
 }
 
 pub struct Conductor {
@@ -125,6 +133,7 @@ pub struct Conductor {
     auth: Arc<Auth>,
     api: Arc<Api>,
     link: Arc<Link>,
+    jams: mpsc::UnboundedSender<(Ask, Option<String>)>,
     settings: Arc<Settings>,
     inputs: mpsc::UnboundedSender<Input>,
     wake: Wake,
@@ -153,10 +162,12 @@ fn preview(body: &MessageBody) -> String {
 }
 
 impl Conductor {
+    #[expect(clippy::too_many_arguments, reason = "appelé une seule fois, au démarrage")]
     pub fn new(
         auth: Arc<Auth>,
         api: Arc<Api>,
         link: Arc<Link>,
+        jams: mpsc::UnboundedSender<(Ask, Option<String>)>,
         settings: Arc<Settings>,
         inputs: mpsc::UnboundedSender<Input>,
         wake: Wake,
@@ -168,6 +179,7 @@ impl Conductor {
             auth,
             api,
             link,
+            jams,
             settings,
             inputs,
             wake,
@@ -186,6 +198,9 @@ impl Conductor {
         };
         if let Some(volume) = conductor.settings.get().volume {
             conductor.state.player.volume = volume.clamp(0.0, 1.0);
+        }
+        if conductor.settings.get().spotify_jams {
+            conductor.ask_spotify(Ask::Open);
         }
         conductor.read_session();
         conductor.publish();
@@ -359,6 +374,13 @@ impl Conductor {
             }
             Input::Shuffled(on) => self.state.player.shuffle = on,
             Input::Repeated(mode) => self.state.player.repeat = mode,
+            Input::SpotifyJam(jam) => {
+                if let Some(page) = jam.login_page.as_ref().filter(|page| self.state.spotify_jam.login_page.as_ref() != Some(*page)) {
+                    self.open_in_browser(page);
+                }
+                self.state.spotify_jam = jam;
+            }
+            Input::SpotifyJamLoggedIn => self.ask_spotify(Ask::Open),
         }
     }
 
@@ -617,6 +639,9 @@ impl Conductor {
             Command::Logout => {
                 self.link.sign_out();
                 self.auth.logout().await;
+                // L'autre connexion vise le même compte : elle part avec lui.
+                self.ask_spotify(Ask::Forget);
+                self.change_settings(|values| values.spotify_jams = false);
                 self.session_changed();
             }
             Command::RetryPlayer => self.start_player(),
@@ -716,7 +741,28 @@ impl Conductor {
             }
             Command::LoadOlder(friend) => self.load_older(friend),
             Command::Notify(text) => self.notify(text),
+            Command::AllowSpotifyJams(allowed) => {
+                if self.change_settings(|values| values.spotify_jams = allowed) {
+                    self.ask_spotify(if allowed { Ask::Open } else { Ask::Forget });
+                }
+            }
+            Command::SpotifyJam(ask) => {
+                if self.state.social.jam.is_some() && matches!(ask, Ask::Join(_) | Ask::Create) {
+                    return self.notify("Quitte d'abord ton jam Unisson.");
+                }
+                if self.settings.get().spotify_jams {
+                    self.ask_spotify(ask);
+                }
+            }
+            Command::ListenHere => {
+                self.with_device(|api, device| async move { api.transfer(&device).await.map(|()| None) });
+            }
         }
+    }
+
+    fn ask_spotify(&self, ask: Ask) {
+        // La tâche des Jams vit aussi longtemps que l'application.
+        let _ = self.jams.send((ask, self.device.clone()));
     }
 
     fn open_in_browser(&mut self, url: &str) {

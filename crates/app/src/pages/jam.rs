@@ -17,6 +17,7 @@ use crate::widgets::{self, IconButton, Tone, button, checkbox, empty, heading, l
 #[derive(Default)]
 pub struct Jam {
     code: String,
+    spotify: super::spotify_jam::SpotifyJams,
 }
 
 impl Jam {
@@ -24,7 +25,11 @@ impl Jam {
         page_title(ui, "Jam");
         match cx.state.social.jam.clone() {
             Some(jam) => room(ui, cx, &jam),
-            None => self.start(ui, cx),
+            None => {
+                if !self.spotify.ui(ui, cx) {
+                    self.start(ui, cx);
+                }
+            }
         }
     }
 

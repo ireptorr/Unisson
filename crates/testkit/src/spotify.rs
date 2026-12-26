@@ -120,7 +120,12 @@ struct Shared {
     catalog: Catalog,
     players: Players,
     calls: Mutex<Vec<String>>,
+    /// Les gens du seul Jam de ce faux Spotify, l'hôte en tête. Vide : pas de Jam.
+    jam: Mutex<Vec<String>>,
 }
+
+/// Lien d'invitation de ce Jam.
+pub const JAM_LINK: &str = "https://open.spotify.com/socialsession/JamDeTest1234?si=x";
 
 #[derive(Clone)]
 pub struct Spotify {
@@ -134,21 +139,67 @@ impl Spotify {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let players = Players::default();
-        let shared = Arc::new(Shared { catalog: Catalog(url.clone()), players: Arc::clone(&players), calls: Mutex::default() });
+        let shared = Arc::new(Shared {
+            catalog: Catalog(url.clone()),
+            players: Arc::clone(&players),
+            calls: Mutex::default(),
+            jam: Mutex::default(),
+        });
         let router = Router::new()
             .route("/api/token", post(token))
             .route("/api/get", on_get(lyrics))
             .route("/image/{number}", on_get(image))
+            .route("/social-connect/v2/sessions/{*path}", axum::routing::any(jam))
             .route("/v1/{*path}", axum::routing::any(api))
             .with_state(Arc::clone(&shared));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Self { url, players, shared }
     }
 
+    /// Quelqu'un lance un Jam depuis l'application de Spotify.
+    pub fn start_jam(&self, host: &str) {
+        *self.shared.jam.lock().unwrap() = vec![host.to_owned()];
+    }
+
+    pub fn end_jam(&self) {
+        self.shared.jam.lock().unwrap().clear();
+    }
+
     /// Appels reçus, sous la forme « compte MÉTHODE chemin ».
     pub fn calls(&self) -> Vec<String> {
         self.shared.calls.lock().unwrap().clone()
     }
+}
+
+/// Les adresses internes des Jams, telles que Starless les décrit.
+async fn jam(State(shared): State<Arc<Shared>>, method: Method, Path(path): Path<String>, uri: Uri, headers: HeaderMap) -> Response {
+    let Some(name) = headers.get("authorization").and_then(|value| value.to_str().ok()?.strip_prefix("Bearer token-")) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    shared.calls.lock().unwrap().push(format!("{name} {method} {uri}"));
+    let mut members = shared.jam.lock().unwrap();
+    match (method, path.as_str()) {
+        (Method::POST, "join/JamDeTest1234") if !members.is_empty() => {
+            if !members.iter().any(|member| member == name) {
+                members.push(name.to_owned());
+            }
+        }
+        (Method::POST, "jam-1/leave") => {
+            members.retain(|member| member != name);
+            return StatusCode::OK.into_response();
+        }
+        (Method::GET, "current_or_new") if members.is_empty() && uri.query().is_some_and(|query| query.contains("activate=true")) => {
+            members.push(name.to_owned());
+        }
+        (Method::GET, "current_or_new") if members.iter().any(|member| member == name) => {}
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    }
+    let people: Vec<Value> = members.iter().map(|name| json!({ "id": name, "username": name, "display_name": name })).collect();
+    Json(json!({
+        "session_id": "jam-1", "join_session_token": "JamDeTest1234", "active": true,
+        "is_session_owner": members[0] == name, "session_members": people, "maxMemberCount": 32,
+    }))
+    .into_response()
 }
 
 async fn token(body: String) -> Json<Value> {

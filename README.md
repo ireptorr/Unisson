@@ -15,6 +15,8 @@ Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour �
 
 Les jams, l'activité et les messages ne marchent qu'entre utilisateurs d'Unisson. Spotify n'ouvre ces fonctions à aucune autre application, donc elles passent par un petit serveur, fourni ici.
 
+Rejoindre un **Jam créé dans l'appli Spotify** est possible en option, à activer dans les réglages. Cette option utilise des adresses internes de Spotify, ce que ses règles interdisent : le compte peut être suspendu, et la fonction peut cesser de marcher à tout moment. Elle demande une seconde connexion, au nom de l'application de Spotify. Le son reste celui du lecteur officiel. Les routes viennent de [Starless](https://github.com/baironvillar/Starless) (MIT).
+
 ## Démarrer
 
 Il faut Windows 10 ou 11 et un compte **Spotify Premium**.
