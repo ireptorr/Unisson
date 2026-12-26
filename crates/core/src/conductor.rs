@@ -35,6 +35,7 @@ const RESTART_AFTER: Duration = Duration::from_secs(4);
 const JAM_BATCH: usize = 20;
 const LIST_BATCH: usize = 100;
 const PLAYLIST_NAME_CHARS: usize = 100;
+const NO_WEBVIEW: &str = "Le lecteur a besoin de Microsoft Edge WebView2. Installe-le depuis le site de Microsoft, puis relance Unisson.";
 const DASHBOARD: &str = "https://developer.spotify.com/dashboard";
 
 type Browser = fn(&str) -> std::io::Result<()>;
@@ -130,6 +131,7 @@ pub struct Conductor {
     browser: Browser,
     page: Option<mpsc::Sender<PageOrder>>,
     device: Option<String>,
+    player_missing: bool,
     /// Lecture qui attend que le lecteur se déclare.
     waiting_play: Option<(Play, Instant)>,
     follower: Follower,
@@ -172,6 +174,7 @@ impl Conductor {
             browser,
             page: None,
             device: None,
+            player_missing: false,
             waiting_play: None,
             follower: Follower::default(),
             next_check: Instant::now(),
@@ -318,6 +321,9 @@ impl Conductor {
         self.announced = None;
         let volume = self.state.player.volume;
         self.state.player = crate::Player { volume, ..Default::default() };
+        if self.player_missing {
+            self.state.player.status = PlayerStatus::Failed(NO_WEBVIEW);
+        }
         self.read_session();
         self.order(PageOrder::Reset);
         self.link.restart();
@@ -443,6 +449,9 @@ impl Conductor {
     }
 
     fn play(&mut self, play: Play) {
+        if self.player_missing {
+            return self.notify(NO_WEBVIEW);
+        }
         self.state.player.starting = true;
         let Some(device) = self.device.clone() else {
             // Un lecteur en échec est relancé par la demande suivante plutôt que laissé mort.
@@ -612,9 +621,8 @@ impl Conductor {
             }
             Command::RetryPlayer => self.start_player(),
             Command::PlayerUnavailable => {
-                self.state.player.status = PlayerStatus::Failed(
-                    "Le lecteur a besoin de Microsoft Edge WebView2. Installe-le depuis le site de Microsoft, puis relance Unisson.",
-                );
+                self.player_missing = true;
+                self.state.player.status = PlayerStatus::Failed(NO_WEBVIEW);
             }
 
             Command::Play { tracks, start, context } => self.play_from(&tracks, start, context),
