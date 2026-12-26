@@ -4,10 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use testkit::{JAM_LINK, Person, SPEAKER, World, uri};
+use testkit::{JAM_LINK, JAM_SHORT_LINK, Person, SPEAKER, World, uri};
 use unisson_core::model::{PlaylistEdit, Track};
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
-use unisson_core::{Command, LinkStatus, Preferences, Remote, SleepIn, SpotifyFriends, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
+use unisson_core::{
+    Command, LinkStatus, Preferences, Remote, SleepIn, SpotifyFriends, SpotifyJamAsk as Ask, SpotifyJamStep as Step, State,
+};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -275,6 +277,8 @@ fn rejoint_un_jam_de_l_appli_spotify() {
     let room = state.spotify_jam.room.as_ref().unwrap();
     assert!(!room.host);
     assert_eq!(room.members.iter().map(|member| member.name.as_str()).collect::<Vec<_>>(), ["tom", "lea"]);
+    let has_short = |state: &State| state.spotify_jam.room.as_ref().is_some_and(|room| room.link.as_deref() == Some(JAM_SHORT_LINK));
+    lea.wait("lien court", has_short);
     // Spotify apprend quel appareil doit jouer le Jam.
     assert!(world.spotify.calls().iter().any(|call| call.contains("/join/") && call.contains("local_device_id=")));
 
