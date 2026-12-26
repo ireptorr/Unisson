@@ -11,6 +11,9 @@ use serde::de::DeserializeOwned;
 
 use crate::spotify::{Auth, Error, Result};
 
+/// L'adresse commune à toutes les applications. Celle que choisit librespot dépend de la région et
+/// ne connaît pas encore toutes les nouveautés.
+const COMMON: &str = "https://spclient.wg.spotify.com";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct Door {
@@ -52,6 +55,35 @@ impl Door {
 
     pub async fn post_json<T: DeserializeOwned>(&mut self, path: &str, body: &serde_json::Value) -> Result<T> {
         read(path, &self.call(Method::POST, path, Some(body.to_string())).await?)
+    }
+
+    /// Comme [`Door::post_json`], mais à l'adresse commune et sans rien ajouter à la demande.
+    pub async fn post_common(&mut self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
+        if self.fake.is_some() {
+            return self.post_json(path, body).await;
+        }
+        let work = async {
+            let session = self.session().await?;
+            let token = session.login5().auth_token().await.map_err(|error| refused(&error))?;
+            let mut request = self.http.post(format!("{COMMON}{path}")).bearer_auth(token.access_token).json(body);
+            request = request.header(reqwest::header::ACCEPT, "application/json");
+            if let Ok(client) = session.spclient().client_token().await {
+                request = request.header("client-token", client);
+            }
+            let response = request.send().await?;
+            let status = response.status().as_u16();
+            if status == 200 {
+                return read(path, &response.bytes().await?);
+            }
+            tracing::warn!(path, status, "adresse commune refusée");
+            Err(match status {
+                403 => Error::Forbidden,
+                404 => Error::NotFound,
+                429 => Error::RateLimited(60),
+                other => Error::Unexpected(other),
+            })
+        };
+        tokio::time::timeout(TIMEOUT, work).await.unwrap_or_else(|_| Err(Error::Network("délai dépassé".to_owned())))
     }
 
     /// Envoie sans attendre de contenu en retour.

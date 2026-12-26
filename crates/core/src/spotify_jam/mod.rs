@@ -11,6 +11,7 @@ mod door;
 mod friends;
 mod link;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,6 +31,8 @@ pub use friends::{Friends, SpotifyFriend};
 /// Assez pour voir arriver quelqu'un, sans harceler Spotify.
 const REFRESH: Duration = Duration::from_secs(12);
 const REFRESH_FRIENDS: Duration = Duration::from_secs(60);
+/// Au-delà, le panneau ne sert plus et chaque nom coûte une demande.
+const MOST_FRIENDS: usize = 50;
 const SCOPES: &str = "streaming user-read-private user-read-playback-state user-modify-playback-state user-read-currently-playing";
 
 /// Ce que l'interface montre des Jams de Spotify.
@@ -137,8 +140,11 @@ struct Jams {
     next_friends: Instant,
     /// Code d'invitation et lien court du dernier Jam. Vide quand Spotify n'en a pas donné : on ne redemande pas.
     short: Option<(String, Option<String>)>,
-    /// La forme de la liste complète n'est notée qu'une fois par lancement.
+    /// La forme de l'activité d'écoute n'est notée qu'une fois par lancement.
     feed_noted: bool,
+    /// Noms déjà lus, par identifiant de personne puis par titre.
+    people: HashMap<String, friends::Person>,
+    songs: HashMap<String, friends::Song>,
 }
 
 /// Lance la tâche des Jams. Elle n'appelle Spotify qu'après une première demande.
@@ -161,6 +167,8 @@ pub fn start(
         next_friends: Instant::now(),
         short: None,
         feed_noted: false,
+        people: HashMap::new(),
+        songs: HashMap::new(),
     };
     tokio::spawn(jams.run(inbox));
     asks
@@ -320,8 +328,23 @@ impl Jams {
     }
 
     async fn refresh_friends(&mut self) {
-        let friends = match self.door.get::<friends::RawList>(friends::LIST).await {
-            Ok(list) => list.friends(),
+        let read = match self.listening().await {
+            // Vide peut aussi vouloir dire que sa forme a changé.
+            Ok(friends) if friends.is_empty() => {
+                self.door.get::<friends::RawList>(friends::LIST).await.map(friends::RawList::friends).or(Ok(friends))
+            }
+            Ok(friends) => Ok(friends),
+            Err(Error::LoggedOut) => Err(Error::LoggedOut),
+            Err(error) => {
+                tracing::warn!(%error, "activité d'écoute indisponible, ancienne liste demandée");
+                self.door.get::<friends::RawList>(friends::LIST).await.map(friends::RawList::friends)
+            }
+        };
+        let friends = match read {
+            Ok(list) => {
+                tracing::info!(count = list.len(), "amis Spotify lus");
+                Friends::Known(list)
+            }
             Err(Error::LoggedOut) => return self.failed(&Error::LoggedOut),
             Err(error) => {
                 tracing::warn!(%error, "amis Spotify non lus");
@@ -332,17 +355,47 @@ impl Jams {
                 Friends::Failed
             }
         };
-        if let Friends::Known(list) = &friends {
-            tracing::info!(count = list.len(), "amis Spotify lus");
-        }
         self.publish(SpotifyJam { friends, ..self.shown.clone() });
+    }
+
+    /// « Activité d'écoute » de l'application officielle. Elle ne donne que des identifiants : les noms se lisent ensuite.
+    async fn listening(&mut self) -> Result<Vec<SpotifyFriend>> {
+        let feed = self.door.post_common(friends::FEED, &serde_json::json!({ "unused": true, "resultLimit": 100 })).await?;
+        let listens = friends::listens(&feed);
         if !std::mem::replace(&mut self.feed_noted, true) {
-            let body = serde_json::json!({ "unused": true, "resultLimit": 100 });
-            match self.door.post_json::<serde_json::Value>(friends::FEED, &body).await {
-                Ok(feed) => tracing::info!(shape = friends::shape(&feed), "forme de la liste complète"),
-                Err(error) => tracing::info!(%error, "liste complète indisponible"),
-            }
+            tracing::info!(count = listens.len(), shape = friends::shape(&feed), "forme de l'activité d'écoute");
         }
+        let mut found = Vec::new();
+        for listen in listens.into_iter().take(MOST_FRIENDS) {
+            if !self.people.contains_key(&listen.user) {
+                match self.door.get::<friends::Person>(&friends::person_path(&listen.user)).await {
+                    Ok(person) => drop(self.people.insert(listen.user.clone(), person)),
+                    Err(error) => tracing::warn!(%error, "nom d'un ami non lu"),
+                }
+            }
+            if !self.songs.contains_key(&listen.track_uri)
+                && let Some(path) = friends::song_path(&listen.track_uri)
+            {
+                match self.door.get::<friends::Song>(&path).await {
+                    Ok(song) => drop(self.songs.insert(listen.track_uri.clone(), song)),
+                    Err(error) => tracing::warn!(%error, "titre d'un ami non lu"),
+                }
+            }
+            let person = self.people.get(&listen.user);
+            let song = self.songs.get(&listen.track_uri).cloned().unwrap_or_default();
+            found.push(SpotifyFriend {
+                name: person.and_then(|person| person.name.clone()).unwrap_or_else(|| listen.user.clone()),
+                image: person.and_then(|person| person.image_url.clone()).filter(|url| url.starts_with("https://")),
+                id: listen.user,
+                at: listen.at,
+                track_uri: listen.track_uri,
+                track: song.name,
+                artist: song.artist.into_iter().map(|artist| artist.name).collect::<Vec<_>>().join(", "),
+            });
+        }
+        // Les titres d'hier ne servent plus : on ne garde que ceux affichés.
+        self.songs.retain(|uri, _| found.iter().any(|friend| friend.track_uri == *uri));
+        Ok(found)
     }
 
     /// Relit le Jam sans jamais en ouvrir un.
