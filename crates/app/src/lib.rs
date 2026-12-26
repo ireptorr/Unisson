@@ -20,6 +20,7 @@ pub mod player_view;
 mod shelf;
 mod side;
 mod sidebar;
+mod spotify_people;
 mod stage;
 pub mod taskbar;
 mod theme;

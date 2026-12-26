@@ -12,13 +12,11 @@ Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour �
 - **Playlists** : création, nom, description, image, choix de plusieurs titres, tri, filtre, et glisser-déposer pour ranger ou copier.
 - **Podcasts et livres audio** : reprise là où l'écoute s'est arrêtée, épisodes gardés.
 - **Lecteur** : file d'attente, historique, lecture aléatoire, répétition, minuteur de veille, autres appareils du compte, plein écran, mini-lecteur au-dessus des autres fenêtres, boutons dans l'aperçu de la barre des tâches.
-- **Jams** : jusqu'à 16 personnes entendent le même titre au même moment, chacune avec son compte. File commune, rôle d'hôte, contrôle ouvert à tous ou réservé à l'hôte.
-- **Amis** : ajout par code, titre en cours de chacun en direct, partage désactivable.
-- **Messages** : texte, titres à lire d'un clic, invitations à un jam.
+- **Jams de Spotify** : en lancer un depuis la page Jam ou le menu d'un titre, inviter avec un lien Spotify, rejoindre celui d'un ami qui n'a que l'appli Spotify.
+- **Amis de Spotify** : ce que chacun a écouté en dernier, à lire d'un clic.
+- **Entre utilisateurs d'Unisson**, en option dans les réglages avancés : jams synchronisés, amis par code et messages privés, à travers un petit serveur fourni ici. Sans cette option, l'application ne le contacte pas.
 
-Les jams, l'activité et les messages ne marchent qu'entre utilisateurs d'Unisson. Spotify n'ouvre ces fonctions à aucune autre application, donc elles passent par un petit serveur, fourni ici.
-
-Rejoindre un **Jam créé dans l'appli Spotify** est possible en option, à activer dans les réglages. Cette option utilise des adresses internes de Spotify, ce que ses règles interdisent : le compte peut être suspendu, et la fonction peut cesser de marcher à tout moment. Elle demande une seconde connexion, au nom de l'application de Spotify. Le son reste celui du lecteur officiel. Les routes viennent de [Starless](https://github.com/baironvillar/Starless) (MIT).
+Les Jams et amis de Spotify s'activent par un accord explicite. Ils passent par des adresses internes de Spotify, ce que ses règles interdisent : le compte peut être suspendu, et la fonction peut cesser de marcher à tout moment. Ils demandent une seconde connexion, au nom de l'application de Spotify. Le son reste celui du lecteur officiel. Les routes viennent de [Starless](https://github.com/baironvillar/Starless) (MIT).
 
 ## Démarrer
 
@@ -123,7 +121,7 @@ Sous Linux, la vue du lecteur n'existe pas : le terminal affiche l'adresse à ou
 ## Limites connues
 
 - Spotify ne montre pas aux autres applications le contenu des playlists qu'il compose lui-même (Découvertes de la semaine, Daily Mix…). Elles se lisent quand même.
-- Il n'ouvre pas non plus ses recommandations, ses classements, ni l'activité des amis Spotify.
+- Il n'ouvre pas non plus ses recommandations ni ses classements.
 - Des titres s'ajoutent à la file, mais Spotify ne permet ni de la réordonner ni d'en retirer. Dans un jam, la file est la nôtre et s'ouvre à tout.
 - L'usage doit rester personnel : les règles de Spotify interdisent tout service commercial bâti sur son lecteur, et elles ne tranchent pas clairement le cas de l'écoute synchronisée.
 - Pas de téléchargement, d'égaliseur, de fondu, de qualité au choix ni de vitesse de lecture : le lecteur officiel n'en laisse pas la possibilité.

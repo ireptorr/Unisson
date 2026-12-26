@@ -74,6 +74,11 @@ impl Cx<'_> {
         self.asks.push(Ask::Dialog(Box::new(dialog)));
     }
 
+    /// Vrai si l'utilisateur a voulu les amis et jams par codes d'Unisson.
+    pub fn codes(&self) -> bool {
+        self.state.session.preferences.codes
+    }
+
     pub fn prefer(&self, change: impl FnOnce(&mut Preferences)) {
         let mut preferences = self.state.session.preferences.clone();
         change(&mut preferences);

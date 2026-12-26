@@ -15,7 +15,7 @@ use testkit::{JAM_LINK, Person, World, uri};
 use unisson_app::App;
 use unisson_core::model::Track;
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
-use unisson_core::{Command, Core, SpotifyJamAsk, State};
+use unisson_core::{Command, Core, LinkStatus, Preferences, SpotifyJamAsk, State};
 
 struct Window {
     harness: Harness<'static, App>,
@@ -475,32 +475,46 @@ fn vit_avec_ses_amis() {
 fn rejoint_un_jam_de_l_appli_spotify() {
     let world = World::new();
     let (lea, nina) = (world.person("lea"), world.person("nina"));
+    for person in [&lea, &nina] {
+        person.core.send(Command::Prefer(Preferences::default()));
+        person.wait("sans codes", |state| state.social.status == LinkStatus::Off);
+    }
 
     let mut window = Window::open(nina.core);
-    // Assez haute pour que toute la page des réglages soit visible.
+    // Assez haute pour que toute la page soit visible.
     window.harness.set_size(vec2(1280.0, 1100.0));
-    window.click("Réglages");
-    window.see("J'accepte le risque, activer");
-    window.capture("30-jam-spotify-reglages");
-    window.click("J'accepte le risque, activer");
-    window.see("Désactiver et oublier la connexion");
+    window.see("Activer mes amis Spotify");
     window.click("Jam");
+    window.capture("30-jam-a-activer");
+    window.click("J'accepte le risque, activer");
     window.see("Se connecter pour les Jams");
-    window.capture("31-jam-spotify-connexion");
+    window.capture("31-jam-connexion");
 
     lea.core.send(Command::AllowSpotifyJams(true));
     lea.core.send(Command::SpotifyJam(SpotifyJamAsk::Login));
     world.approve_jams(&lea);
     world.spotify.start_jam("tom");
     let mut window = Window::open(lea.core);
+    window.see("Lire ce qu'écoute Malik");
     window.click("Jam");
-    window.write("Lien du Jam Spotify", JAM_LINK);
-    window.capture("32-jam-spotify-lien");
-    window.click("Rejoindre ce Jam");
-    window.see("Quitter le Jam Spotify");
-    window.capture("33-jam-spotify");
+    window.write("Lien du Jam", JAM_LINK);
+    window.capture("32-jam-lien");
+    window.click("Rejoindre");
+    window.see("Quitter le Jam");
+    window.capture("33-jam");
     window.click("Écouter dans Unisson");
     window.until("lecture amenée ici", |_| world.spotify.calls().iter().any(|call| call == "lea PUT me/player"));
-    window.click("Quitter le Jam Spotify");
-    window.see("Lien du Jam Spotify");
+    window.click("Quitter le Jam");
+    window.see("Lien du Jam");
+
+    // Depuis un titre, le Jam part tout de suite.
+    world.spotify.end_jam();
+    window.click("Titres likés");
+    window.click("Options pour Verre et sel");
+    window.see("Lancer un Jam");
+    window.capture("34-menu");
+    window.click("Lancer un Jam");
+    window.see("Copier le lien d'invitation");
+    window.until("titre lancé", |window| window.state().player.is_current(&uri(2)));
+    assert!(window.state().spotify_jam.room.as_ref().is_some_and(|room| room.host));
 }

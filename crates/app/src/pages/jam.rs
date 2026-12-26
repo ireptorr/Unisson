@@ -24,7 +24,7 @@ impl Jam {
         match cx.state.social.jam.clone() {
             Some(jam) => room(ui, cx, &jam),
             None => {
-                if !self.spotify.ui(ui, cx) {
+                if !self.spotify.ui(ui, cx) && cx.codes() {
                     self.start(ui, cx);
                 }
             }

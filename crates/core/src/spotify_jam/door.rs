@@ -43,28 +43,32 @@ impl Door {
     }
 
     pub async fn get<T: DeserializeOwned>(&mut self, path: &str) -> Result<T> {
-        read(path, &self.call(Method::GET, path).await?)
+        read(path, &self.call(Method::GET, path, None).await?)
     }
 
     pub async fn post<T: DeserializeOwned>(&mut self, path: &str) -> Result<T> {
-        read(path, &self.call(Method::POST, path).await?)
+        read(path, &self.call(Method::POST, path, None).await?)
+    }
+
+    pub async fn post_json<T: DeserializeOwned>(&mut self, path: &str, body: &serde_json::Value) -> Result<T> {
+        read(path, &self.call(Method::POST, path, Some(body.to_string())).await?)
     }
 
     /// Envoie sans attendre de contenu en retour.
     pub async fn send(&mut self, path: &str) -> Result<()> {
-        self.call(Method::POST, path).await.map(drop)
+        self.call(Method::POST, path, None).await.map(drop)
     }
 
-    async fn call(&mut self, method: Method, path: &str) -> Result<Vec<u8>> {
+    async fn call(&mut self, method: Method, path: &str, body: Option<String>) -> Result<Vec<u8>> {
         let work = async {
             if let Some(fake) = &self.fake {
-                return self.call_fake(fake, method, path).await;
+                return self.call_fake(fake, method, path, body).await;
             }
             let session = self.session().await?;
-            let body = (method == Method::POST).then_some("{}");
+            let body = (method == Method::POST).then(|| body.unwrap_or_else(|| "{}".to_owned()));
             let mut headers = reqwest::header::HeaderMap::new();
             headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
-            let answer = session.spclient().request_as_json(&method, path, Some(headers), body).await;
+            let answer = session.spclient().request_as_json(&method, path, Some(headers), body.as_deref()).await;
             answer.map(|bytes| bytes.to_vec()).map_err(|error| {
                 tracing::warn!(%method, path = path.split('?').next(), %error, "adresse interne refusée");
                 refused(&error)
@@ -73,8 +77,9 @@ impl Door {
         tokio::time::timeout(TIMEOUT, work).await.unwrap_or_else(|_| Err(Error::Network("délai dépassé".to_owned())))
     }
 
-    async fn call_fake(&self, fake: &str, method: Method, path: &str) -> Result<Vec<u8>> {
-        let request = self.http.request(method, format!("{fake}{path}")).bearer_auth(self.auth.token().await?);
+    async fn call_fake(&self, fake: &str, method: Method, path: &str, body: Option<String>) -> Result<Vec<u8>> {
+        let request =
+            self.http.request(method, format!("{fake}{path}")).bearer_auth(self.auth.token().await?).body(body.unwrap_or_default());
         let response = request.send().await?;
         match response.status().as_u16() {
             200..300 => Ok(response.bytes().await?.to_vec()),

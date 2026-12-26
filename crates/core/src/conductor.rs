@@ -164,6 +164,12 @@ pub enum Command {
     SpotifyJam(Ask),
     /// Fait jouer ici ce que Spotify joue sur un autre appareil du compte.
     ListenHere,
+    /// Lance un jam Unisson dont ce titre est le premier.
+    CreateJamWith(Track),
+    /// La même chose avec un Jam de Spotify.
+    CreateSpotifyJamWith(Track),
+    /// Lit un titre dont on ne connaît que l'adresse.
+    PlayUri(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -878,6 +884,9 @@ impl Conductor {
     }
 
     fn enqueue(&mut self, track: Track) {
+        if self.state.spotify_jam.room.is_some() {
+            return self.ask_spotify(Ask::Enqueue(vec![track.uri]));
+        }
         if self.state.social.jam.is_some() {
             match shareable(&track) {
                 Some(shared) => {
@@ -895,6 +904,10 @@ impl Conductor {
     }
 
     fn enqueue_all(&mut self, tracks: Arc<[Track]>) {
+        if self.state.spotify_jam.room.is_some() {
+            let uris = tracks.iter().take(JAM_BATCH).map(|track| track.uri.clone()).collect();
+            return self.ask_spotify(Ask::Enqueue(uris));
+        }
         if let [track] = &*tracks {
             return self.enqueue(track.clone());
         }
@@ -988,8 +1001,11 @@ impl Conductor {
                 }
             }
             Command::Prefer(preferences) => {
+                let relink = preferences.codes != self.state.session.preferences.codes;
                 self.state.session.preferences = preferences.clone();
-                self.change_settings(|values| values.preferences = preferences);
+                if self.change_settings(|values| values.preferences = preferences) && relink {
+                    self.link.restart();
+                }
             }
             Command::OpenDashboard => self.open_in_browser(DASHBOARD),
             Command::Login => match self.auth.begin() {
@@ -1190,6 +1206,20 @@ impl Conductor {
                 if self.settings.get().spotify_jams {
                     self.ask_spotify(ask);
                 }
+            }
+            Command::CreateJamWith(track) => match shareable(&track) {
+                Some(shared) => self.say(ClientMessage::CreateJam { track: Some(shared), position_ms: 0, paused: false }),
+                None => self.notify("Ce titre ne se partage pas."),
+            },
+            Command::CreateSpotifyJamWith(track) => {
+                self.play(Play { context: None, uris: vec![track.uri], start: None, position_ms: 0 });
+                self.ask_spotify(Ask::Create);
+            }
+            Command::PlayUri(uri) => {
+                if self.state.social.jam.is_some() {
+                    return self.notify("Quitte d'abord ton jam Unisson.");
+                }
+                self.play(Play { context: None, uris: vec![uri], start: None, position_ms: 0 });
             }
             Command::ListenHere => {
                 self.with_device(|api, device| async move { api.transfer(&device, true).await.map(|()| None) });

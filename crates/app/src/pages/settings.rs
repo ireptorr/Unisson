@@ -68,14 +68,16 @@ impl Settings {
             }
         });
 
-        heading(ui, "Amis");
-        if cx.state.social.status == LinkStatus::Online {
-            Self::account(ui, cx);
-        } else {
-            crate::people::unreachable(ui, cx);
-        }
-
         super::spotify_jam::settings(ui, cx);
+
+        if cx.codes() {
+            heading(ui, "Amis par code");
+            if cx.state.social.status == LinkStatus::Online {
+                Self::account(ui, cx);
+            } else {
+                crate::people::unreachable(ui, cx);
+            }
+        }
 
         heading(ui, "Application");
         let minimizes = cx.state.session.preferences.close_minimizes;
@@ -119,6 +121,14 @@ impl Settings {
             ui.add_space(6.0);
         }
         self.client_id.ui(ui, cx, "Changer");
+        ui.add_space(10.0);
+        let codes = cx.codes();
+        if checkbox(ui, codes, "Amis et jams par code, entre utilisateurs d'Unisson") {
+            cx.prefer(|preferences| preferences.codes = !codes);
+        }
+        if !codes {
+            return;
+        }
         ui.add_space(10.0);
         ui.label(RichText::new("Serveur d'amis").font(strong(14.0)));
         bar(ui, |ui| {
