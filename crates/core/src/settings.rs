@@ -62,6 +62,10 @@ fn built_in(value: Option<&str>) -> Option<String> {
     value.filter(|value| !value.is_empty()).map(str::to_owned)
 }
 
+pub fn built_in_server() -> Option<String> {
+    built_in(BUILT_IN_SERVER)
+}
+
 /// L'exécutable apporte tout : il n'y a rien à configurer.
 pub fn ready_made() -> bool {
     built_in(BUILT_IN_CLIENT_ID).is_some() && built_in(BUILT_IN_SERVER).is_some()

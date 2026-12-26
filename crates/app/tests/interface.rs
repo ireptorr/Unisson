@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use testkit::{JAM_LINK, Person, World, uri};
+use testkit::{JAM_LINK, Person, Publisher, World, package, uri};
 use unisson_app::App;
 use unisson_core::model::Track;
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
@@ -138,6 +138,23 @@ fn accueille_un_nouveau_venu() {
     window.click("Se connecter avec Spotify");
     window.see("Rien ne s'ouvre ? Copier le lien");
     window.capture("02-connexion");
+}
+
+#[test]
+fn propose_de_redemarrer_sur_la_nouvelle_version() {
+    let (world, github) = (World::new(), Publisher::new());
+    let program = std::env::temp_dir().join(format!("unisson-redemarre-{}.exe", std::process::id()));
+    github.publish("9.0.0", package(&[("unisson.exe", b"pas un vrai programme")]), |_, _| {});
+    let lea = world.install("lea", Some(github.updates(&program, "0.3.0")));
+    lea.log_in();
+    let mut window = Window::open(lea.core);
+    window.see("Unisson 9.0.0 est installé. Il s'ouvrira au prochain lancement.");
+    window.click("Réglages");
+    window.see("Redémarrer maintenant");
+    window.capture("mise-a-jour");
+    window.click("Redémarrer");
+    window.see("Ferme Unisson et rouvre-le pour changer de version.");
+    std::fs::remove_file(program).unwrap();
 }
 
 #[test]

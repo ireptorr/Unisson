@@ -28,6 +28,7 @@ mod thread;
 mod toasts;
 mod tracks;
 mod transport;
+mod update;
 mod widgets;
 
 pub use crate::app::{App, LEAST_WINDOW, USUAL_WINDOW};

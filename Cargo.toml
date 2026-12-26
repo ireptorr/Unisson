@@ -1,15 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/social", "crates/server", "crates/core", "crates/app", "crates/testkit", "crates/windows", "crates/worker"]
+members = ["crates/protocol", "crates/release", "crates/social", "crates/server", "crates/core", "crates/app", "crates/testkit", "crates/windows", "crates/worker"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
 unisson-core = { path = "crates/core" }
 unisson-protocol = { path = "crates/protocol" }
+unisson-release = { path = "crates/release" }
 unisson-server = { path = "crates/server" }
 unisson-social = { path = "crates/social" }
 unisson-windows = { path = "crates/windows" }
@@ -20,6 +21,7 @@ base64 = "0.22"
 futures-util = "0.3"
 getrandom = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "charset", "http2", "rustls-tls-native-roots"] }
+rsa = { version = "0.9", default-features = false, features = ["sha2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -40,3 +42,10 @@ unwrap_used = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Pour essayer un changement : `cargo build --profile essai` ne refait que ce qui a bougé, en quelques secondes.
+[profile.essai]
+inherits = "release"
+lto = "off"
+codegen-units = 256
+incremental = true

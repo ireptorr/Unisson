@@ -27,6 +27,8 @@ pub enum Ask {
     Search(String),
     /// Redemande la bibliothèque après un échec.
     RetryShelf,
+    /// Relance l'application, sur sa nouvelle version.
+    Restart,
 }
 
 /// Façon d'occuper l'écran.

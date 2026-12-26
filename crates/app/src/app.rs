@@ -49,6 +49,8 @@ pub struct App {
     /// Taille à retrouver en quittant le mini-lecteur.
     window: Option<Vec2>,
     started: bool,
+    /// L'application s'arrête pour de bon, même si la fermer la réduit d'habitude.
+    leaving: bool,
     welcome: Welcome,
     dialog: Option<Dialog>,
     seen: Seen,
@@ -63,6 +65,8 @@ struct Seen {
     reading: Option<String>,
     /// Playlist neuve déjà ouverte.
     created: Option<String>,
+    /// Mise à jour déjà annoncée.
+    update: Option<String>,
 }
 
 impl App {
@@ -82,6 +86,7 @@ impl App {
             mode: Mode::Window,
             window: None,
             started: false,
+            leaving: false,
             welcome: Welcome::default(),
             dialog: None,
             seen: Seen::default(),
@@ -111,7 +116,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
-        if state.session.preferences.close_minimizes && ctx.input(|input| input.viewport().close_requested()) {
+        if state.session.preferences.close_minimizes && !self.leaving && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
@@ -175,6 +180,7 @@ impl App {
             asks: Vec::new(),
         };
 
+        crate::update::announce(&cx, &mut self.seen.update);
         if logged_in {
             let history = self.history.get_or_insert_with(|| History::new(&cx));
             let created = state.created.as_ref().map(|playlist| playlist.id.clone());
@@ -220,6 +226,11 @@ impl App {
                 (Ask::Side(side), _) => self.side = (self.side != Some(side)).then_some(side),
                 (Ask::Mode(wanted), _) => mode = Some(wanted),
                 (Ask::RetryShelf, _) => retry = true,
+                (Ask::Restart, _) if self.core.relaunch() => {
+                    self.leaving = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                (Ask::Restart, _) => cx.send(Command::Notify("Ferme Unisson et rouvre-le pour changer de version.".to_owned())),
                 (Ask::Go(route), Some(history)) => history.go(&cx, route),
                 (Ask::Search(text), Some(history)) => {
                     history.go(&cx, Route::Search);
@@ -371,7 +382,10 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
         cx.go(Route::Jam);
     }
 
-    let (start, end) = (area.left() + 136.0, x - 28.0);
+    x -= 22.0;
+    x -= crate::update::restart_button(ui, cx, x, y);
+
+    let (start, end) = (area.left() + 136.0, x - 6.0);
     let width = (end - start).min(460.0);
     // Au milieu quand la place le permet, comme on s'attend à la trouver.
     let left = (area.center().x - width / 2.0).clamp(start, end - width);

@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 unisson-protocol.workspace = true
+unisson-release.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
@@ -25,6 +26,7 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 url = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["windows-native", "apple-native"] }

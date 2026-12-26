@@ -4,13 +4,14 @@
 use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, IconData, ViewportBuilder};
 use tracing_subscriber::EnvFilter;
 use unisson_app::player_view::PlayerView;
 use unisson_app::taskbar::Taskbar;
 use unisson_app::{App, LEAST_WINDOW, USUAL_WINDOW};
-use unisson_core::{Command, Config, Core, focus_running};
+use unisson_core::{AFTER_UPDATE, Command, Config, Core, Wake, focus_running};
 
 struct Window {
     app: App,
@@ -66,6 +67,18 @@ fn start_log(data: &Path) {
     }
 }
 
+/// Après une mise à jour, laisse à la version précédente le temps de rendre le port local.
+fn start_core(config: &Config, wake: Wake) -> anyhow::Result<Core> {
+    let updated = std::env::args().any(|argument| argument == AFTER_UPDATE);
+    let end = Instant::now() + if updated { Duration::from_secs(10) } else { Duration::ZERO };
+    loop {
+        match Core::start(config.clone(), Arc::clone(&wake)) {
+            Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(150)),
+            outcome => return outcome,
+        }
+    }
+}
+
 fn run() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     // Le cœur démarre avant la fenêtre : il la réveillera dès qu'elle existera.
@@ -83,7 +96,7 @@ fn run() -> anyhow::Result<()> {
         })
     };
     let (port, data) = (config.port, config.data.clone());
-    let core = match Core::start(config, wake) {
+    let core = match start_core(&config, wake) {
         Ok(core) => core,
         // Le port est pris : sans doute par Unisson lui-même, déjà ouvert.
         Err(_) if focus_running(port) => return Ok(()),
