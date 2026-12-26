@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod player;
+mod releases;
 mod spotify;
 
 use std::path::PathBuf;
@@ -14,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use unisson_core::{Command, Config, Core, State};
+use unisson_core::{Command, Config, Core, State, Updates};
 
 pub use player::FakePlayer;
+pub use releases::{Publisher, package};
 pub use spotify::{JAM_LINK, SPEAKER, Spotify, uri};
 
 const PATIENCE: Duration = Duration::from_secs(12);
@@ -83,6 +85,11 @@ impl World {
 
     /// Une installation neuve, avant toute connexion.
     pub fn stranger(&self, name: &str) -> Person {
+        self.install(name, None)
+    }
+
+    /// La même, qui cherche ses mises à jour.
+    pub fn install(&self, name: &str, updates: Option<Updates>) -> Person {
         let config = Config {
             port: 0,
             data: self.folder.join(name),
@@ -90,6 +97,7 @@ impl World {
             spotify_api: self.spotify.url.clone(),
             lyrics_api: self.spotify.url.clone(),
             spotify_jams: Some(self.spotify.url.clone()),
+            updates,
             browser: |_| Ok(()),
         };
         let core = Core::start(config, Arc::new(|| {})).unwrap();

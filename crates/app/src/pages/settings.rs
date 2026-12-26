@@ -103,6 +103,7 @@ impl Settings {
             PlayerStatus::Failed(_) => "en échec",
         };
         ui.label(format!("Unisson {}. Lecteur Spotify : {player}.", env!("CARGO_PKG_VERSION")));
+        crate::update::settings(ui, cx);
         hint(ui, "Projet indépendant, sans lien avec Spotify AB. Paroles de LRCLIB.");
 
         ui.add_space(16.0);

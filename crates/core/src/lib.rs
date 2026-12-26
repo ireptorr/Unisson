@@ -9,6 +9,7 @@
 //! - [`social`] : liaison avec le serveur d'amis, de messages et de jams ;
 //! - [`jam`] : ce que le lecteur doit faire pour rester avec les autres ;
 //! - [`spotify_jam`] : les Jams de Spotify, par ses adresses internes, seulement si l'utilisateur l'accepte ;
+//! - [`update`] : les nouvelles versions de l'application ;
 //! - [`local`] : le petit serveur local qui sert cette page et le retour de connexion.
 
 mod conductor;
@@ -24,6 +25,7 @@ mod spotify;
 mod spotify_jam;
 mod state;
 mod texts;
+mod update;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -53,6 +55,8 @@ pub use crate::spotify_jam::{
 };
 pub use crate::state::{Conversation, Devices, Notice, Session, Sleep, Social, State, Thread, from_shared, shareable};
 pub use crate::texts::Failure;
+use crate::update::Updater;
+pub use crate::update::{AFTER_UPDATE, Update, Updates};
 pub use unisson_protocol as protocol;
 
 /// Adresse de retour à déclarer dans le tableau de bord de Spotify.
@@ -68,6 +72,8 @@ pub struct Config {
     pub lyrics_api: String,
     /// Remplace les adresses internes de Spotify pendant les tests.
     pub spotify_jams: Option<String>,
+    /// `None` : l'application ne cherche pas de nouvelle version.
+    pub updates: Option<Updates>,
     /// Ouvre une adresse dans le navigateur de l'utilisateur.
     pub browser: fn(&str) -> std::io::Result<()>,
 }
@@ -87,6 +93,7 @@ impl Config {
             spotify_api: var("UNISSON_SPOTIFY_API", "https://api.spotify.com"),
             lyrics_api: var("UNISSON_LYRICS_API", "https://lrclib.net"),
             spotify_jams: std::env::var("UNISSON_SPOTIFY_JAMS").ok(),
+            updates: Updates::from_build(),
             browser: |url| open::that_detached(url),
         })
     }
@@ -141,6 +148,7 @@ pub struct Core {
     /// Origine de confiance pour les images, en plus de `https` : un faux Spotify pendant les tests.
     spotify_api: String,
     wake: Wake,
+    updater: Updater,
     player_page: String,
     key: String,
 }
@@ -185,6 +193,7 @@ impl Core {
         let state = conductor.watch();
         tokio::spawn(conductor.run(inbox));
         tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, jam_auth, inputs.clone()));
+        let updater = Updater::start(config.updates, http.clone(), Arc::clone(&wake));
         drop(inside);
         Ok(Self {
             runtime: Some(runtime),
@@ -192,8 +201,9 @@ impl Core {
             state,
             api,
             lyrics: Arc::new(Lyrics::new(http.clone(), config.lyrics_api)),
-            http,
             spotify_api: config.spotify_api,
+            http,
+            updater,
             wake,
             player_page: format!("{origin}/player"),
             key,
@@ -212,6 +222,21 @@ impl Core {
     /// Pour lire l'état et commander depuis ailleurs que l'interface.
     pub fn remote_control(&self) -> RemoteControl {
         RemoteControl { inputs: self.inputs.clone(), state: self.state.clone() }
+    }
+
+    /// Où en est la mise à jour de l'application.
+    pub fn update(&self) -> Update {
+        self.updater.step()
+    }
+
+    /// Cherche une nouvelle version sans attendre la prochaine heure prévue.
+    pub fn look_for_update(&self) {
+        self.updater.look();
+    }
+
+    /// Lance la nouvelle version, qui attend que celle-ci s'arrête. Faux si elle ne démarre pas.
+    pub fn relaunch(&self) -> bool {
+        self.updater.relaunch()
     }
 
     /// Lance une lecture de données sans bloquer l'interface.
