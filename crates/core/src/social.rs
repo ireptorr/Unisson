@@ -280,8 +280,8 @@ impl Link {
             ServerMessage::Ready { .. } => self.set_status(Status::Online),
             ServerMessage::Deleted => {
                 self.secrets.forget(secret);
-                // Sans serveur enregistré, le compte ne se recrée pas tout seul juste après.
-                if let Err(error) = self.settings.update(|values| values.server = None) {
+                // Sans cela, le compte se recréerait tout seul juste après.
+                if let Err(error) = self.settings.update(|values| values.friends_off = true) {
                     tracing::error!(%error, "réglages non enregistrés");
                 }
             }

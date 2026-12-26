@@ -1,4 +1,4 @@
-//! Avis brefs en bas de la fenêtre.
+//! Avis brefs, au bord de la fenêtre.
 
 use eframe::egui::{Align2, Area, Context, CursorIcon, Id, Order, Role, Sense, StrokeKind, WidgetInfo, vec2};
 
@@ -9,19 +9,23 @@ use crate::widgets::line;
 const ENTRY: f32 = 0.16;
 const HEIGHT: f32 = 42.0;
 
-pub fn show(ctx: &Context, cx: &mut Cx) {
+/// Juste au-dessus de la barre du bas, dont `bar` est la hauteur. Sans elle, en haut : le bas
+/// de la fenêtre porte alors les commandes.
+pub fn show(ctx: &Context, cx: &mut Cx, bar: Option<f32>) {
     let state = std::sync::Arc::clone(&cx.state);
-    let mut bottom = 22.0;
+    let mut edge = bar.unwrap_or(0.0) + 14.0;
+    let (anchor, away) = if bar.is_some() { (Align2::CENTER_BOTTOM, -1.0) } else { (Align2::CENTER_TOP, 1.0) };
+    let width = (ctx.content_rect().width() - 80.0).min(480.0);
     for notice in state.notices.iter().rev() {
         let id = Id::unique(("avis", notice.id));
         let shown = (notice.at.elapsed().as_secs_f32() / ENTRY).min(1.0);
         if shown < 1.0 {
             ctx.request_repaint();
         }
-        let area = Area::new(id).order(Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -bottom + 8.0 * (1.0 - shown)));
+        let area = Area::new(id).order(Order::Foreground).anchor(anchor, vec2(0.0, away * (edge - 8.0 * (1.0 - shown))));
         area.show(ctx, |ui| {
             ui.set_opacity(shown);
-            let galley = line(ui, &notice.text, body(14.5), TEXT, 480.0);
+            let galley = line(ui, &notice.text, body(14.5), TEXT, width);
             let sense = if notice.friend.is_some() { Sense::click() } else { Sense::hover() };
             let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 40.0, HEIGHT), sense);
             response
@@ -36,6 +40,6 @@ pub fn show(ctx: &Context, cx: &mut Cx) {
                 cx.asks.push(Ask::Thread(Some(friend.clone())));
             }
         });
-        bottom += HEIGHT + 8.0;
+        edge += HEIGHT + 8.0;
     }
 }

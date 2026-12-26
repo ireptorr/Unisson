@@ -87,7 +87,9 @@ impl Welcome {
             hint(ui, "Un compte Premium est nécessaire pour la lecture.");
         }
         ui.add_space(20.0);
-        if self.changing {
+        if cx.state.session.ready_made {
+            // Rien à configurer : le Client ID reste modifiable dans les réglages avancés.
+        } else if self.changing {
             self.field(ui, cx, "Changer");
         } else if button(ui, "Changer de Client ID", Tone::Quiet).clicked() {
             self.changing = true;
@@ -98,7 +100,7 @@ impl Welcome {
         const STEPS: [&str; 3] = [
             "Ouvre le tableau de bord Spotify et crée une application, avec «\u{a0}Web API\u{a0}» et «\u{a0}Web Playback SDK\u{a0}» cochés.",
             "Donne-lui l'adresse de retour indiquée sous le champ.",
-            "Copie son Client ID ici. Spotify limite chaque application à cinq personnes\u{a0}: tu peux y déclarer tes amis.",
+            "Copie son Client ID ici. Spotify limite chaque application à toi et cinq autres personnes\u{a0}: tu peux y déclarer tes amis.",
         ];
         for (index, step) in STEPS.into_iter().enumerate() {
             ui.horizontal_top(|ui| {

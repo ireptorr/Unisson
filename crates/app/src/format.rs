@@ -49,6 +49,18 @@ pub fn day(date: NaiveDate, today: NaiveDate) -> String {
     if date.year() == today.year() { format!("{day} {month}") } else { format!("{day} {month} {}", date.year()) }
 }
 
+/// Date d'une réponse de Spotify, « 2026-03-02T10:20:30Z », « 2026-03 » ou « 2026 ».
+pub fn iso_date(text: &str) -> String {
+    let date = text.get(..10).and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
+    date.map_or_else(|| text.get(..4).unwrap_or_default().to_owned(), |date| day(date, today()))
+}
+
+/// Durée en toutes lettres, pour un album ou un épisode.
+pub fn long_duration(value: Duration) -> String {
+    let minutes = value.as_secs().div_ceil(60);
+    if minutes < 60 { format!("{minutes} min") } else { format!("{} h {:02} min", minutes / 60, minutes % 60) }
+}
+
 pub fn today() -> NaiveDate {
     Local::now().date_naive()
 }
@@ -72,6 +84,8 @@ mod tests {
         assert_eq!(day(date(2026, 3, 1), today), "Hier");
         assert_eq!(day(date(2026, 1, 1), today), "1er janvier");
         assert_eq!(day(date(2025, 8, 14), today), "14 août 2025");
+        assert_eq!((iso_date("1999"), iso_date("2001-05-04T10:00:00Z")), ("1999".into(), "4 mai 2001".into()));
+        assert_eq!(long_duration(Duration::from_secs(3725)), "1 h 03 min");
         assert_eq!((count(1, "titre"), count(3, "titre")), ("1 titre".into(), "3 titres".into()));
     }
 }

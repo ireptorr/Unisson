@@ -20,6 +20,7 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.17", default-features = false }
+unisson-windows.workspace = true
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [build-dependencies]

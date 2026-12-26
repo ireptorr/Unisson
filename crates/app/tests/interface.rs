@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Key, Modifiers, vec2};
+use eframe::egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use testkit::{JAM_LINK, Person, World, uri};
@@ -47,7 +47,7 @@ impl Window {
                 return;
             }
             if Instant::now() > end {
-                self.capture("echec");
+                self.capture(&format!("echec-{}", std::thread::current().name().unwrap_or("?")));
                 panic!("jamais arrivé : {what}");
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -62,7 +62,10 @@ impl Window {
     #[track_caller]
     fn click(&mut self, label: &str) {
         self.see(label);
-        self.harness.get_all_by_label(label).last().unwrap().click();
+        // Le même nom peut aussi se trouver plus bas dans une page : l'utilisateur clique ce qu'il voit.
+        let screen = self.harness.ctx.content_rect();
+        let found: Vec<_> = self.harness.get_all_by_label(label).collect();
+        found.iter().rev().find(|node| screen.contains(node.rect().center())).or(found.last()).unwrap().click();
         self.settle();
     }
 
@@ -72,6 +75,21 @@ impl Window {
             self.harness.step();
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Choisit un autre filtre de la bibliothèque, au bout de leur rangée.
+    fn choose_shelf(&mut self, label: &str) {
+        self.click("Tout afficher");
+        let filters = self.harness.get_by_label("Albums").rect().center();
+        self.harness.hover_at(filters);
+        self.wheel(vec2(-400.0, 0.0));
+        self.settle();
+        self.click(label);
+    }
+
+    fn wheel(&self, delta: Vec2) {
+        let (unit, phase, source) = (MouseWheelUnit::Point, TouchPhase::Move, MouseWheelSource::Wheel);
+        self.harness.event(Event::MouseWheel { unit, delta, phase, source, modifiers: Modifiers::NONE });
     }
 
     fn write(&mut self, label: &str, text: &str) {
@@ -131,9 +149,6 @@ fn parcourt_la_bibliotheque_et_lit() {
     window.see("Écouté récemment");
     window.capture("10-page-accueil");
 
-    window.click("Bibliothèque");
-    window.see("Route de nuit");
-    window.capture("11-bibliotheque");
     window.click("Route de nuit");
     window.click("Lire Verre et sel");
     window.until("lecture", |window| window.state().player.is_current(&uri(2)));
@@ -180,6 +195,183 @@ fn parcourt_la_bibliotheque_et_lit() {
     assert!(wait >= Some(Duration::from_secs(1)), "nouvelle image demandée dans {wait:?}");
 }
 
+#[test]
+fn explore_le_catalogue() {
+    let world = World::new();
+    let lea = world.person("lea");
+    let mut window = Window::open(lea.core);
+    window.see("Reprendre l'écoute");
+
+    window.click("Artistes");
+    window.click("Lise Aubin");
+    window.see("Titres populaires");
+    window.see("Rives");
+    window.capture("30-artiste");
+    window.click("Singles et EP");
+    window.see("Plein sud");
+    window.click("Suivre");
+    window.see("Ne plus suivre");
+    window.capture("31-artiste-suivi");
+    window.click("Plein sud");
+    window.see("Plus de Marius K");
+    window.capture("32-album");
+
+    window.choose_shelf("Podcasts");
+    window.click("Face B");
+    window.see("Épisodes");
+    window.see("Lire 28. Une voix au téléphone");
+    window.capture("33-podcast");
+    window.click("Lire 30. Le studio sous la gare");
+    window.until("épisode lancé", |window| window.state().player.track.as_ref().is_some_and(|track| track.is_episode()));
+    window.choose_shelf("Livres audio");
+    window.click("L'été des phares");
+    window.see("Chapitres");
+    window.capture("34-livre");
+
+    window.click("Accueil");
+    window.click("Tes plus écoutés");
+    window.see("6 mois");
+    window.capture("35-plus-ecoutes");
+    window.click("Page précédente");
+    window.click("Nouveautés de tes artistes");
+    window.see("Cartes postales");
+    window.capture("36-nouveautes");
+    window.click("Page précédente");
+    window.click("Épisodes gardés");
+    window.capture("37-episodes");
+    window.click("Bibliothèque");
+    window.see("Ta bibliothèque");
+    window.capture("38-bibliotheque");
+
+    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    window.see("Explorer par genre");
+    window.capture("39-genres");
+    window.write("Rechercher", "lise aubin");
+    window.see("Meilleur résultat");
+    window.see("Tout voir : Titres");
+    window.capture("40-meilleur-resultat");
+    window.click("Tout voir : Titres");
+    // La suite se charge en défilant.
+    window.wheel(vec2(0.0, -700.0));
+    window.see("Lire Deux rues plus loin");
+    window.capture("41-tous-les-titres");
+}
+
+#[test]
+fn range_une_playlist_a_la_souris() {
+    let world = World::new();
+    let lea = world.person("lea");
+    let mut window = Window::open(lea.core);
+    window.click("Route de nuit");
+    window.see("Lire Nuit blanche");
+    let at = |window: &Window, label: &str| window.harness.get_all_by_label(label).last().unwrap().rect().center();
+    // Le milieu d'une ligne la choisit, sans rien lancer.
+    let middle = vec2(250.0, 0.0);
+    let press = |window: &mut Window, label: &str, modifiers: Modifiers| {
+        let pos = at(window, label) + middle;
+        for pressed in [true, false] {
+            window.harness.event(Event::PointerMoved(pos));
+            window.harness.event_modifiers(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }, modifiers);
+            window.harness.step();
+        }
+        window.settle();
+    };
+    press(&mut window, "Lire Le quai", Modifiers::NONE);
+    press(&mut window, "Lire Marée haute", Modifiers::SHIFT);
+    window.capture("50-selection");
+
+    // Les trois titres choisis passent en tête.
+    let (from, to) = (at(&window, "Lire Verre et sel") + middle, at(&window, "Lire Nuit blanche") + middle - vec2(0.0, 24.0));
+    window.harness.drag_at(from);
+    window.harness.step();
+    for step in 1_u8..=5 {
+        window.harness.hover_at(from + (to - from) * (f32::from(step) / 5.0));
+        window.harness.step();
+    }
+    window.capture("51-deplacement");
+    window.harness.drop_at(to);
+    window.settle();
+    window.until("ordre changé", |_| world.spotify.playlist(0)[..5] == [uri(1), uri(2), uri(3), uri(0), uri(4)]);
+
+    // Déposés sur une autre playlist, ils s'y ajoutent.
+    let (from, to) = (at(&window, "Lire Nuit blanche") + middle, at(&window, "Matins lents"));
+    window.harness.drag_at(from);
+    window.harness.step();
+    for step in 1_u8..=5 {
+        window.harness.hover_at(from + (to - from) * (f32::from(step) / 5.0));
+        window.harness.step();
+    }
+    window.capture("52-depot");
+    window.harness.drop_at(to);
+    window.until("ajouté ailleurs", |_| world.spotify.playlist(2).last() == Some(&uri(0)));
+
+    press(&mut window, "Lire Fenêtre ouverte", Modifiers::NONE);
+    window.harness.key_press(Key::Delete);
+    window.until("retiré", |_| !world.spotify.playlist(0).contains(&uri(4)));
+
+    window.click("Trier par titre");
+    window.capture("53-tri");
+    window.click("Filtrer la liste");
+    window.write("Filtrer la liste", "quai");
+    window.capture("54-filtre");
+    window.click("Modifier la playlist");
+    window.see("Nom");
+    window.capture("55-modifier");
+    window.click("Annuler");
+    window.click("Créer une playlist");
+    window.write("Nom de la playlist", "Neuve");
+    window.click("Créer");
+    window.see("Cette playlist est vide");
+    window.capture("56-neuve");
+}
+
+#[test]
+fn occupe_tout_l_ecran_ou_un_coin() {
+    let world = World::new();
+    let lea = world.person("lea");
+    let titles = liked(&lea);
+    lea.core.send(Command::Play { tracks: titles.as_slice().into(), start: 6, context: None });
+    let mut window = Window::open(lea.core);
+    window.see("Pause");
+    window.click("Lecture en cours");
+    window.see("Suivre");
+    window.capture("60-lecture-en-cours");
+    window.click("À suivre");
+    window.see("Lire Verre et sel");
+    window.capture("61-file");
+    window.click("Écoutés");
+    window.capture("62-ecoutes");
+    window.click("Appareils");
+    window.see("Enceinte du salon");
+    window.capture("63-appareils");
+    window.click("Enceinte du salon");
+    window.until("au salon", |window| window.state().devices.remote.is_some() && !window.state().player.paused);
+    window.capture("64-au-salon");
+
+    window.click("Plein écran");
+    window.see("Quitter le plein écran");
+    window.capture("65-plein-ecran");
+    window.click("Paroles");
+    window.see("Et nous on marche au bord");
+    window.click("Minuteur de veille");
+    window.capture("66-plein-ecran-paroles");
+    window.click("30 minutes");
+    window.until("minuteur", |window| window.state().sleep.is_some());
+    window.harness.key_press(Key::Escape);
+    window.see("Mini-lecteur");
+    window.click("Mini-lecteur");
+    window.harness.set_size(vec2(330.0, 430.0));
+    window.see("Revenir à la grande fenêtre");
+    window.capture("67-mini");
+    window.harness.set_size(vec2(330.0, 130.0));
+    window.capture("68-mini-bas");
+    window.harness.set_size(vec2(1280.0, 800.0));
+    window.click("Revenir à la grande fenêtre");
+    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::Slash);
+    window.see("Raccourcis clavier");
+    window.capture("69-raccourcis");
+}
+
 /// Mesure à lancer en version optimisée : `cargo test --release -p unisson -- --ignored --nocapture`.
 #[test]
 #[ignore = "mesure, pas vérification"]
@@ -194,13 +386,7 @@ fn mesure_le_defilement() {
     let mut times: Vec<Duration> = (0..600)
         .map(|frame| {
             let delta = vec2(0.0, if frame % 200 < 100 { -60.0 } else { 60.0 });
-            window.harness.event(eframe::egui::Event::MouseWheel {
-                unit: eframe::egui::MouseWheelUnit::Point,
-                delta,
-                phase: eframe::egui::TouchPhase::Move,
-                source: eframe::egui::MouseWheelSource::Wheel,
-                modifiers: Modifiers::NONE,
-            });
+            window.wheel(delta);
             let start = Instant::now();
             window.harness.step();
             start.elapsed()
