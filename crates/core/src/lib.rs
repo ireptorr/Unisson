@@ -9,13 +9,19 @@
 //! - [`social`] : liaison avec le serveur d'amis, de messages et de jams ;
 //! - [`jam`] : ce que le lecteur doit faire pour rester avec les autres ;
 //! - [`spotify_jam`] : les Jams de Spotify, par ses adresses internes, seulement si l'utilisateur l'accepte ;
+//! - [`discover`] : suggestions, radios et présentations que l'API officielle ne donne pas ;
+//! - [`plan`] : la file de l'utilisateur ;
+//! - [`listens`] : ce qui a été écouté ici ;
 //! - [`update`] : les nouvelles versions de l'application ;
 //! - [`local`] : le petit serveur local qui sert cette page et le retour de connexion.
 
 mod conductor;
+mod discover;
 mod jam;
+mod listens;
 mod local;
 mod lyrics;
+mod plan;
 mod player;
 mod random;
 mod secrets;
@@ -38,19 +44,24 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
 
-pub use crate::conductor::{Command, SleepIn};
-use crate::conductor::{Conductor, Input};
+pub use crate::conductor::{Command, RadioSeed, SleepIn};
+use crate::conductor::{Conductor, Input, Parts};
+pub use crate::discover::{ArtistMore, Credit, Discover, OpenData, Section};
+pub use crate::listens::Listen;
+use crate::listens::Listens;
 use crate::lyrics::Lyrics;
 pub use crate::lyrics::{Line, Wanted};
+pub use crate::plan::Planned;
 pub use crate::player::{Player, Status as PlayerStatus};
 use crate::secrets::Secrets;
-pub use crate::settings::Preferences;
 use crate::settings::Settings;
+pub use crate::settings::{Accent, Folder, LibrarySort, LibraryView, Preferences, StartPage};
 use crate::social::Link;
 pub use crate::social::Status as LinkStatus;
 use crate::spotify::Auth;
 pub use crate::spotify::model;
 pub use crate::spotify::{Api, RepeatMode};
+use crate::spotify_jam::Door;
 pub use crate::spotify_jam::{
     Ask as SpotifyJamAsk, Chat as SpotifyChat, ChatAsk, ChatBody, ChatMessage, ChatTarget, Chats as SpotifyChats,
     Friends as SpotifyFriends, Member, OpenChat, Request as ChatRequest, Room, SpotifyFriend, SpotifyJam, SpotifyProfile,
@@ -75,6 +86,7 @@ pub struct Config {
     pub lyrics_api: String,
     /// Remplace les adresses internes de Spotify pendant les tests.
     pub spotify_jams: Option<String>,
+    pub open_data: OpenData,
     /// `None` : l'application ne cherche pas de nouvelle version.
     pub updates: Option<Updates>,
     /// Ouvre une adresse dans le navigateur de l'utilisateur.
@@ -96,6 +108,12 @@ impl Config {
             spotify_api: var("UNISSON_SPOTIFY_API", "https://api.spotify.com"),
             lyrics_api: var("UNISSON_LYRICS_API", "https://lrclib.net"),
             spotify_jams: std::env::var("UNISSON_SPOTIFY_JAMS").ok(),
+            open_data: OpenData {
+                musicbrainz: var("UNISSON_MUSICBRAINZ", "https://musicbrainz.org"),
+                listenbrainz: var("UNISSON_LISTENBRAINZ", "https://api.listenbrainz.org"),
+                wikidata: var("UNISSON_WIKIDATA", "https://www.wikidata.org"),
+                wikipedia: var("UNISSON_WIKIPEDIA", "https://fr.wikipedia.org"),
+            },
             updates: Updates::from_build(),
             browser: |url| open::that_detached(url),
         })
@@ -146,6 +164,8 @@ pub struct Core {
     inputs: mpsc::UnboundedSender<Input>,
     state: watch::Receiver<Arc<State>>,
     api: Arc<Api>,
+    discover: Arc<Discover>,
+    listens: Arc<Listens>,
     profiles: mpsc::UnboundedSender<spotify_jam::ProfileAsk>,
     lyrics: Arc<Lyrics>,
     http: reqwest::Client,
@@ -190,10 +210,23 @@ impl Core {
         let link = Link::start(http.clone(), Arc::clone(&auth), Arc::clone(&secrets), Arc::clone(&settings), inputs.clone());
         let key = random::secret();
         let jam_auth = Arc::new(spotify_jam::auth(http.clone(), Arc::clone(&secrets), config.spotify_accounts, &origin));
-        let (jams, profiles) = spotify_jam::start(Arc::clone(&jam_auth), http.clone(), config.spotify_jams, inputs.clone());
+        let door = Door::new(Arc::clone(&jam_auth), http.clone(), config.spotify_jams);
+        let (jams, profiles) = spotify_jam::start(Arc::clone(&jam_auth), http.clone(), door.clone(), inputs.clone());
+        let discover = Arc::new(Discover::new(Arc::clone(&api), http.clone(), door, config.open_data));
+        let listens = Arc::new(Listens::load(&config.data));
 
-        let conductor =
-            Conductor::new(Arc::clone(&auth), Arc::clone(&api), link, jams, settings, inputs.clone(), Arc::clone(&wake), config.browser);
+        let conductor = Conductor::new(Parts {
+            auth: Arc::clone(&auth),
+            api: Arc::clone(&api),
+            discover: Arc::clone(&discover),
+            listens: Arc::clone(&listens),
+            link,
+            jams,
+            settings,
+            inputs: inputs.clone(),
+            wake: Arc::clone(&wake),
+            browser: config.browser,
+        });
         let state = conductor.watch();
         tokio::spawn(conductor.run(inbox));
         tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, jam_auth, inputs.clone()));
@@ -204,6 +237,8 @@ impl Core {
             inputs,
             state,
             api,
+            discover,
+            listens,
             profiles,
             lyrics: Arc::new(Lyrics::new(http.clone(), config.lyrics_api)),
             spotify_api: config.spotify_api,
@@ -252,6 +287,21 @@ impl Core {
     {
         let load = load(Arc::clone(&self.api));
         self.background(async move { load.await.map_err(Failure::from) })
+    }
+
+    /// La même chose auprès des sources de suggestions.
+    pub fn discover<T, F>(&self, load: impl FnOnce(Arc<Discover>) -> F) -> Remote<T>
+    where
+        T: Send + Sync + 'static,
+        F: Future<Output = Result<T, spotify::Error>> + Send + 'static,
+    {
+        let load = load(Arc::clone(&self.discover));
+        self.background(async move { load.await.map_err(Failure::from) })
+    }
+
+    /// Ce qui a été écouté ici, du plus ancien au plus récent.
+    pub fn listens(&self) -> Arc<Vec<Listen>> {
+        self.listens.all()
     }
 
     /// Le profil d'un ami Spotify, lu avec la connexion des Jams.

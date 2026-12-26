@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use unisson_protocol::{Friend, JamState, Message, Profile, Track as Shared};
 
+use crate::plan::Planned;
 use crate::player::Player;
 use crate::settings::Preferences;
 use crate::social::{Status, now_ms};
@@ -31,6 +32,14 @@ pub struct State {
     pub contents: u64,
     /// Augmente quand des titres rejoignent la file.
     pub queue: u64,
+    /// Titres choisis pour la suite, avant ceux de la liste en cours. Seulement quand la musique joue ici.
+    pub plan: Arc<Vec<Planned>>,
+    /// Nom de la radio en cours, qui n'a pas d'adresse chez Spotify.
+    pub station: Option<String>,
+    /// Augmente quand une source de suggestions s'ouvre ou se ferme.
+    pub sources: u64,
+    /// Augmente à chaque écoute gardée.
+    pub listened: u64,
     /// Playlists, albums et artistes lancés, le dernier d'abord.
     pub recent: Arc<Vec<String>>,
 }

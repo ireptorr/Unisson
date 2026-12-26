@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 
 use super::cache::Cache;
 use super::model::{
-    Album, Card, Device, Episode, Group, Home, Kind, Page, Period, Playback, Playlist, PlaylistEdit, Search, Show, Track, raw,
+    Album, Card, Device, Episode, Group, Home, Kind, Me, Page, Period, Playback, Playlist, PlaylistEdit, Search, Show, Track, raw,
 };
 use super::{Auth, Error, Result};
 
@@ -36,6 +36,13 @@ const DEFAULT_WAIT: u64 = 30;
 const PARALLEL: usize = 4;
 /// Artistes suivis lus au plus, par pages de cinquante.
 const FOLLOWED_PAGES: usize = 6;
+/// Podcasts dont on regarde les derniers épisodes, et combien pour chacun : une requête chacun.
+const PODCASTS: usize = 6;
+const FRESH: &str = "5";
+/// Au-delà, un épisode n'est plus une nouveauté.
+const FRESH_DAYS: i64 = 21;
+/// Titres lus d'un coup.
+const SEVERAL: usize = 50;
 /// Artistes dont on regarde les sorties récentes : une requête chacun.
 const RELEASE_ARTISTS: usize = 24;
 
@@ -312,6 +319,11 @@ impl Api {
         Ok(Page { items: cards, next: None, total })
     }
 
+    pub async fn profile(&self) -> Result<Me> {
+        let me = self.me().await?;
+        Ok(Me { name: me.display_name.unwrap_or_else(|| me.id.clone()), id: me.id, image: raw::pick(me.images) })
+    }
+
     async fn me(&self) -> Result<raw::User> {
         self.get("/v1/me", &[], CATALOG).await
     }
@@ -323,7 +335,7 @@ impl Api {
         let (me, mut playlist) = (me?, playlist?);
         let mine = playlist.owner.as_ref().is_some_and(|owner| owner.id == me.id);
         Ok(Playlist {
-            description: unescape(&playlist.description.take().unwrap_or_default()),
+            description: plain(&playlist.description.take().unwrap_or_default()),
             public: playlist.public.unwrap_or(false),
             collaborative: playlist.collaborative,
             mine,
@@ -340,6 +352,57 @@ impl Api {
     pub async fn track(&self, id: &str) -> Result<Track> {
         let item: raw::Item = self.get(&format!("/v1/tracks/{}", checked(id)?), &[], CATALOG).await?;
         item.track().ok_or(Error::NotFound)
+    }
+
+    /// Les titres de ces identifiants, dans le même ordre. Ceux que Spotify ne connaît plus manquent.
+    pub async fn tracks(&self, ids: &[String]) -> Result<Vec<Track>> {
+        let ids: Vec<&str> = ids.iter().map(String::as_str).filter(|id| is_id(id)).collect();
+        let mut tracks = Vec::with_capacity(ids.len());
+        for batch in ids.chunks(SEVERAL) {
+            let found: raw::Several = self.get("/v1/tracks", &[("ids", &batch.join(","))], CATALOG).await?;
+            tracks.extend(found.tracks.into_iter().flatten().filter_map(raw::Item::track));
+        }
+        Ok(tracks)
+    }
+
+    /// Numéro international de l'enregistrement.
+    pub async fn isrc(&self, id: &str) -> Result<Option<String>> {
+        let item: raw::Item = self.get(&format!("/v1/tracks/{}", checked(id)?), &[], CATALOG).await?;
+        Ok(item.external_ids.isrc)
+    }
+
+    /// Les épisodes commencés, puis les nouveaux, des podcasts suivis le plus récemment.
+    pub async fn podcasts(&self) -> Result<Vec<Episode>> {
+        let (mut started, mut new) = (Vec::new(), Vec::new());
+        let since = (time::OffsetDateTime::now_utc() - time::Duration::days(FRESH_DAYS)).date().to_string();
+        for show in self.shows(0).await?.items.into_iter().take(PODCASTS) {
+            let path = format!("/v1/shows/{}/episodes", checked(&show.id)?);
+            let list = match self.get::<raw::Paging<raw::Item>>(&path, &[("limit", FRESH)], LIBRARY).await {
+                Ok(list) => list.map(0, raw::Item::episode).items,
+                Err(Error::RateLimited(_)) if !(started.is_empty() && new.is_empty()) => break,
+                Err(Error::NotFound) => continue,
+                Err(error) => return Err(error),
+            };
+            let named = super::model::Named { id: Some(show.id.clone()), name: show.name.clone() };
+            let mut first = true;
+            for mut episode in list {
+                episode.track.artists = vec![named.clone()];
+                episode.track.album = Some(named.clone());
+                episode.track.image = episode.track.image.or_else(|| show.image.clone());
+                let latest = std::mem::replace(&mut first, false);
+                if episode.finished {
+                    continue;
+                }
+                if episode.position_ms > 0 {
+                    started.push(episode);
+                } else if latest && episode.date >= since {
+                    new.push(episode);
+                }
+            }
+        }
+        new.sort_by(|a, b| b.date.cmp(&a.date));
+        started.extend(new);
+        Ok(started)
     }
 
     pub async fn episode(&self, id: &str) -> Result<Track> {
@@ -653,9 +716,25 @@ fn capped<T>(mut page: Page<T>) -> Page<T> {
     page
 }
 
+/// Un texte prévu pour le web, sans ses balises.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('<') {
+        let Some((tag, next)) = after.split_once('>') else { break };
+        out.push_str(before);
+        if tag.starts_with("br") || tag.starts_with("/p") {
+            out.push('\n');
+        }
+        rest = next;
+    }
+    out.push_str(rest);
+    unescape(&out).trim().to_owned()
+}
+
 /// Les descriptions de playlists arrivent avec quelques caractères échappés pour le web.
 fn unescape(text: &str) -> String {
-    [("&#x27;", "'"), ("&#x2F;", "/"), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")]
+    [("&#39;", "'"), ("&#x27;", "'"), ("&#x2F;", "/"), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")]
         .into_iter()
         .fold(text.to_owned(), |text, (escaped, plain)| text.replace(escaped, plain))
 }

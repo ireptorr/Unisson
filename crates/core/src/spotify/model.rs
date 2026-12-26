@@ -4,16 +4,16 @@
 //! devient `items`, `track` devient `item`) sans basculer toutes les applications en
 //! même temps : les deux noms sont acceptés ici, et nulle part ailleurs.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
     pub id: Option<String>,
     pub name: String,
 }
 
 /// Un titre, ou un épisode : l'émission tient alors la place de l'artiste et de l'album.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
     pub uri: String,
     pub name: String,
@@ -35,6 +35,11 @@ impl Track {
 
     pub fn artist_names(&self) -> String {
         raw::join(&self.artists)
+    }
+
+    /// Identifiant de Spotify, sans le début de l'adresse.
+    pub fn id(&self) -> &str {
+        self.uri.rsplit(':').next().unwrap_or_default()
     }
 }
 
@@ -117,6 +122,14 @@ pub struct Page<T> {
     /// Position de la page suivante, `None` à la fin.
     pub next: Option<u32>,
     pub total: u32,
+}
+
+/// Le compte connecté.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Me {
+    pub id: String,
+    pub name: String,
+    pub image: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -327,6 +340,19 @@ pub mod raw {
         pub description: Option<String>,
         pub release_date: Option<String>,
         pub resume_point: Option<Resume>,
+        #[serde(default)]
+        pub external_ids: Codes,
+    }
+
+    #[derive(Default, Deserialize)]
+    pub struct Codes {
+        pub isrc: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    pub struct Several {
+        #[serde(default)]
+        pub tracks: Vec<Option<Item>>,
     }
 
     #[derive(Deserialize)]
@@ -520,6 +546,8 @@ pub mod raw {
     pub struct User {
         pub id: String,
         pub display_name: Option<String>,
+        #[serde(default)]
+        pub images: Option<Vec<Image>>,
     }
 
     #[derive(Deserialize)]

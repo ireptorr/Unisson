@@ -5,6 +5,8 @@ use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::spotify::model::Track;
+
 const FILE: &str = "settings.json";
 const CLIENT_ID_CHARS: usize = 32;
 /// Fournis à la compilation pour distribuer un exécutable prêt à l'emploi à ses amis.
@@ -23,19 +25,133 @@ pub struct Values {
     pub spotify_jams: bool,
     /// Playlists, albums et artistes lancés, le dernier d'abord.
     pub recent: Vec<String>,
+    /// Où la musique s'est arrêtée, pour reprendre au prochain lancement.
+    pub last: Option<Last>,
     pub preferences: Preferences,
 }
 
-/// Choix d'affichage, tenus par l'interface.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Last {
+    pub track: Track,
+    pub context: Option<String>,
+    pub position_ms: u64,
+}
+
+/// Choix de l'utilisateur, tenus par l'interface.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub narrow_library: bool,
+    /// Largeur choisie à la souris pour chaque colonne ; `None` suit la fenêtre.
+    pub library_width: Option<f32>,
+    pub panel_width: Option<f32>,
+    pub library_view: LibraryView,
+    pub library_sort: LibrarySort,
+    /// Adresses gardées en haut de la bibliothèque.
+    pub pins: Vec<String>,
+    pub folders: Vec<Folder>,
+    /// Une ligne par titre, sans pochette.
+    pub compact_tracks: bool,
+
+    /// La fenêtre prend la couleur de la pochette en cours.
+    pub ambience: bool,
+    pub accent: Accent,
+    /// 1 pour la taille normale.
+    pub zoom: f32,
+    pub reduced_motion: bool,
+    pub start_page: StartPage,
+    pub start_minimized: bool,
     /// Fermer la fenêtre la réduit et laisse jouer la musique.
     pub close_minimizes: bool,
+    /// Temps restant à la place de la durée.
+    pub remaining_time: bool,
+
+    /// Des titres du même genre prennent la suite quand la musique se termine.
+    pub autoplay: bool,
+    pub hide_explicit: bool,
+    /// Suggestions tirées des bases ouvertes MusicBrainz, ListenBrainz et Wikipédia.
+    pub discover: bool,
+    /// Garder sur cet ordinateur ce qui a été écouté.
+    pub keep_listens: bool,
+
     pub searches: Vec<String>,
     /// Amis et jams propres à Unisson, par codes, à travers son serveur. Sans eux, l'application ne le contacte pas.
     pub codes: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            narrow_library: false,
+            library_width: None,
+            panel_width: None,
+            library_view: LibraryView::default(),
+            library_sort: LibrarySort::default(),
+            pins: Vec::new(),
+            folders: Vec::new(),
+            compact_tracks: false,
+            ambience: true,
+            accent: Accent::default(),
+            zoom: 1.0,
+            reduced_motion: false,
+            start_page: StartPage::default(),
+            start_minimized: false,
+            close_minimizes: false,
+            remaining_time: false,
+            autoplay: true,
+            hide_explicit: false,
+            discover: true,
+            keep_listens: true,
+            searches: Vec::new(),
+            codes: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibraryView {
+    #[default]
+    List,
+    Compact,
+    Grid,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibrarySort {
+    #[default]
+    Played,
+    Added,
+    Name,
+    Creator,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Accent {
+    #[default]
+    Apricot,
+    Rose,
+    Mint,
+    Sky,
+    Violet,
+    /// Celle de la pochette en cours.
+    Cover,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartPage {
+    #[default]
+    Home,
+    Library,
+    Liked,
+}
+
+/// Dossier de la bibliothèque. Il n'existe que dans Unisson : l'API de Spotify ne montre pas les siens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Folder {
+    pub name: String,
+    pub items: Vec<String>,
+    pub open: bool,
 }
 
 pub struct Settings {

@@ -41,7 +41,7 @@ impl Playing {
     fn event(&self) -> Value {
         json!({ "event": "state", "state": {
             "paused": self.paused, "position": self.position().as_millis(), "duration": self.length().as_millis(), "shuffle": false, "repeat_mode": 0,
-            "track_window": { "current_track": self.track() },
+            "track_window": { "current_track": self.track(), "next_tracks": self.tracks[self.index + 1..].iter().take(2).collect::<Vec<_>>() },
         } })
     }
 }
@@ -112,6 +112,11 @@ impl FakePlayer {
             *shared.playing.lock().unwrap() = Some(playing);
             shared.tell(event);
         });
+    }
+
+    /// Un titre entre dans la file de Spotify.
+    pub fn enqueue(&self, track: Value) {
+        self.0.change(|playing| playing.tracks.insert(playing.index + 1, track));
     }
 
     /// La lecture est partie sur un autre appareil : le lecteur se tait.

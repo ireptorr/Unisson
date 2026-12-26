@@ -1,6 +1,6 @@
 //! Le transport vers les adresses internes : une session librespot, ou un faux Spotify en test.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use librespot_core::authentication::Credentials;
@@ -14,13 +14,27 @@ use crate::spotify::{Auth, Error, Result};
 /// L'adresse commune à toutes les applications. Celle que choisit librespot dépend de la région et
 /// ne connaît pas encore toutes les nouveautés.
 const COMMON: &str = "https://spclient.wg.spotify.com";
+/// Où l'application de Spotify lit ses pages.
+const PAGES: &str = "https://api-partner.spotify.com";
+const QUERY: &str = "/pathfinder/v2/query";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Une seule session pour toutes les copies : chacune compterait comme un appareil de plus.
+#[derive(Clone)]
 pub struct Door {
     auth: Arc<Auth>,
     http: reqwest::Client,
     fake: Option<String>,
-    session: Option<Session>,
+    session: Arc<Mutex<Option<Session>>>,
+    /// Tenu pendant une connexion : deux demandes n'en ouvrent pas deux.
+    opening: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// Une demande enregistrée chez Spotify, que l'on ne désigne que par son nom et son empreinte.
+#[derive(Debug, Clone, Copy)]
+pub struct Operation {
+    pub name: &'static str,
+    pub hash: &'static str,
 }
 
 fn refused(error: &librespot_core::Error) -> Error {
@@ -36,11 +50,11 @@ fn refused(error: &librespot_core::Error) -> Error {
 
 impl Door {
     pub fn new(auth: Arc<Auth>, http: reqwest::Client, fake: Option<String>) -> Self {
-        Self { auth, http, fake, session: None }
+        Self { auth, http, fake, session: Arc::default(), opening: Arc::default() }
     }
 
     pub fn close(&mut self) {
-        if let Some(session) = self.session.take() {
+        if let Some(session) = self.session.lock().unwrap_or_else(PoisonError::into_inner).take() {
             session.shutdown();
         }
     }
@@ -59,12 +73,37 @@ impl Door {
 
     /// Comme [`Door::post_json`], mais à l'adresse commune et sans rien ajouter à la demande.
     pub async fn post_common(&mut self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
-        read(path, &self.common(path, "application/json", body.to_string().into_bytes()).await?)
+        read(path, &self.common(COMMON, path, "application/json", body.to_string().into_bytes()).await?)
+    }
+
+    /// Une page de l'application de Spotify.
+    pub async fn page(&mut self, operation: Operation, variables: serde_json::Value) -> Result<serde_json::Value> {
+        let body = serde_json::json!({
+            "operationName": operation.name,
+            "variables": variables,
+            "extensions": { "persistedQuery": { "version": 1, "sha256Hash": operation.hash } },
+        });
+        let answer: serde_json::Value = read(QUERY, &self.common(PAGES, QUERY, "application/json", body.to_string().into_bytes()).await?)?;
+        // Un refus arrive avec un code de réussite.
+        if answer.get("errors").and_then(serde_json::Value::as_array).is_some_and(|errors| !errors.is_empty()) {
+            tracing::warn!(operation = operation.name, "page refusée par Spotify");
+            return Err(Error::Forbidden);
+        }
+        Ok(answer)
+    }
+
+    /// Pays du compte et jeton, que demande l'accueil.
+    pub async fn place(&mut self) -> Result<(String, String)> {
+        let token = self.auth.token().await?;
+        if self.fake.is_some() {
+            return Ok(("FR".to_owned(), token));
+        }
+        Ok((self.session().await?.country(), token))
     }
 
     /// Une demande de la messagerie, qui ne parle que protobuf.
     pub async fn post_proto(&mut self, path: &str, body: &impl prost::Message) -> Result<Vec<u8>> {
-        self.common(path, "application/x-protobuf", body.encode_to_vec()).await
+        self.common(COMMON, path, "application/x-protobuf", body.encode_to_vec()).await
     }
 
     /// Le compte connecté.
@@ -76,14 +115,14 @@ impl Door {
         Ok(self.session().await?.username())
     }
 
-    async fn common(&mut self, path: &str, kind: &'static str, body: Vec<u8>) -> Result<Vec<u8>> {
+    async fn common(&mut self, host: &str, path: &str, kind: &'static str, body: Vec<u8>) -> Result<Vec<u8>> {
         if let Some(fake) = &self.fake {
             return self.call_fake(fake, Method::POST, path, body).await;
         }
         let work = async {
             let session = self.session().await?;
             let token = session.login5().auth_token().await.map_err(|error| refused(&error))?;
-            let mut request = self.http.post(format!("{COMMON}{path}")).bearer_auth(token.access_token).body(body);
+            let mut request = self.http.post(format!("{host}{path}")).bearer_auth(token.access_token).body(body);
             request = request.header(reqwest::header::CONTENT_TYPE, kind).header(reqwest::header::ACCEPT, kind);
             if let Ok(client) = session.spclient().client_token().await {
                 request = request.header("client-token", client);
@@ -138,8 +177,16 @@ impl Door {
     }
 
     async fn session(&mut self) -> Result<Session> {
-        if let Some(session) = self.session.as_ref().filter(|session| !session.is_invalid()) {
-            return Ok(session.clone());
+        let known = |door: &Self| {
+            let session = door.session.lock().unwrap_or_else(PoisonError::into_inner);
+            session.as_ref().filter(|session| !session.is_invalid()).cloned()
+        };
+        if let Some(session) = known(self) {
+            return Ok(session);
+        }
+        let _opening = self.opening.lock().await;
+        if let Some(session) = known(self) {
+            return Ok(session);
         }
         let token = self.auth.token().await?;
         let session = Session::new(SessionConfig::default(), None);
@@ -147,7 +194,7 @@ impl Door {
             tracing::warn!(%error, "session des Jams refusée");
             refused(&error)
         })?;
-        self.session = Some(session.clone());
+        *self.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session.clone());
         Ok(session)
     }
 }

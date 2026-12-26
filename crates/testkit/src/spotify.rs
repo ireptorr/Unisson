@@ -238,6 +238,19 @@ impl Spotify {
             .route("/user-profile-view/v3/profile/{id}", on_get(profile))
             .route("/metadata/4/track/{gid}", on_get(metadata))
             .route("/presence-view/v1/buddylist", on_get(|| async { Json(json!({ "friends": [] })) }))
+            .route("/pathfinder/v2/query", post(pages))
+            .route("/context-resolve/v1/{uri}", on_get(context))
+            .route("/track-credits-view/v0/experimental/{id}/credits", on_get(credits))
+            .route("/ws/2/{*path}", on_get(musicbrainz))
+            .route("/1/{*path}", on_get(listenbrainz))
+            .route(
+                "/w/api.php",
+                on_get(|| async { Json(json!({ "entities": { "Q1": { "sitelinks": { "frwiki": { "title": "Lise Aubin" } } } } })) }),
+            )
+            .route(
+                "/api/rest_v1/page/summary/{title}",
+                on_get(|Path(title): Path<String>| async move { Json(json!({ "extract": format!("{title} {ABOUT}") })) }),
+            )
             .route("/v1/{*path}", axum::routing::any(api))
             .with_state(Arc::clone(&shared));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -340,6 +353,108 @@ async fn profile(Path(id): Path<String>) -> Json<Value> {
         "public_playlists": [{ "uri": format!("spotify:playlist:{}", self::id('p', 1)), "name": PLAYLISTS[1], "owner_name": name }],
         "recently_played_artists": [{ "uri": format!("spotify:artist:{}", self::id('a', 0)), "name": ARTISTS[0] }],
     }))
+}
+
+const ABOUT: &str = "écrit ses chansons la nuit, dans une cuisine au-dessus du port. Son premier disque, enregistré en trois jours avec les musiciens du bar d'en bas, l'a menée bien plus loin que prévu.";
+const MIXES: [(&str, &str); 6] = [
+    ("Découvertes de la semaine", "Trente titres que tu n'as jamais écoutés, choisis pour toi."),
+    ("Radar des sorties", "Les nouveautés de ceux que tu suis."),
+    ("Mix quotidien 1", "Lise Aubin, Halo Sud, Oda et d'autres"),
+    ("Mix quotidien 2", "Marius K, Tempête Calme et d'autres"),
+    ("Mix quotidien 3", "Noor, Les Grandes Marées et d'autres"),
+    ("En boucle", "Ce que tu ne lâches pas en ce moment."),
+];
+
+/// Les pages de l'application de Spotify.
+async fn pages(State(shared): State<Arc<Shared>>, body: Bytes) -> Json<Value> {
+    let order: Value = serde_json::from_slice(&body).unwrap();
+    let catalog = &shared.catalog;
+    let sources = |number: usize| json!([{ "url": format!("{}/image/{}", catalog.0, number % 24), "width": 640 }]);
+    let artist = |number: usize| {
+        json!({
+            "uri": format!("spotify:artist:{}", id('r', number % ARTISTS.len())), "profile": { "name": ARTISTS[number % ARTISTS.len()] },
+            "visuals": { "avatarImage": { "sources": sources(number + 5) } },
+        })
+    };
+    let uri = order["variables"]["uri"].as_str().unwrap_or_default();
+    Json(match order["operationName"].as_str().unwrap() {
+        "homeSection" => {
+            let playlist = |number: usize, name: &str, about: &str, image: usize| {
+                json!({ "content": { "data": {
+                    "__typename": "Playlist", "uri": format!("spotify:playlist:{}", id('p', number)), "name": name, "description": about,
+                    "images": { "items": [{ "sources": sources(image) }] },
+                } } })
+            };
+            let items: Vec<Value> = match uri {
+                "spotify:section:0JQ5DAUnp4wcj0bCb3wh3S" => {
+                    MIXES.iter().enumerate().map(|(number, (name, about))| playlist(30 + number, name, about, number + 2)).collect()
+                }
+                "spotify:section:0JQ5DAnM3wGh0gz1MXnu3R" => ARTISTS
+                    .iter()
+                    .enumerate()
+                    .map(|(number, name)| playlist(40 + number, &format!("Radio {name}"), "Avec des titres proches", number + 11))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            json!({ "data": { "homeSections": { "sections": [{ "sectionItems": { "items": items } }] } } })
+        }
+        "queryArtistOverview" => {
+            let top: Vec<Value> =
+                (0..10).map(|n| json!({ "track": { "uri": self::uri(n), "playcount": (48_201_377 / (n + 1)).to_string() } })).collect();
+            json!({ "data": { "artistUnion": {
+                "profile": { "biography": { "text": format!("Elle {ABOUT}") } }, "stats": { "monthlyListeners": 1_284_933, "followers": 402_118,
+                    "topCities": { "items": [{ "city": "Marseille", "numberOfListeners": 42_100 }, { "city": "Lyon", "numberOfListeners": 38_020 }] } },
+                "headerImage": { "data": { "sources": sources(5) } }, "discography": { "topTracks": { "items": top } },
+                "relatedContent": { "relatedArtists": { "items": (1..7).map(artist).collect::<Vec<_>>() } },
+            } } })
+        }
+        "getAlbum" => {
+            let tracks: Vec<Value> =
+                (0..9).map(|n| json!({ "track": { "uri": self::uri(n), "playcount": (9_120_044 / (n + 1)).to_string() } })).collect();
+            json!({ "data": { "albumUnion": { "tracksV2": { "totalCount": 9, "items": tracks } } } })
+        }
+        _ => json!({ "errors": [{ "message": "PersistedQueryNotFound" }] }),
+    })
+}
+
+/// Radios et mixes : des titres sans rien d'autre que leur adresse.
+async fn context(Path(_): Path<String>) -> Json<Value> {
+    let tracks: Vec<Value> = (20..50).map(|number| json!({ "uri": uri(number) })).collect();
+    Json(json!({ "pages": [{ "tracks": tracks }] }))
+}
+
+async fn credits() -> Json<Value> {
+    let person = |number: usize| json!({ "uri": format!("spotify:artist:{}", id('r', number)), "name": ARTISTS[number] });
+    Json(json!({ "roleCredits": [
+        { "roleTitle": "Performers", "artists": [person(0), person(3)] },
+        { "roleTitle": "Writers", "artists": [person(0), { "name": "Jeanne Morvan" }] },
+        { "roleTitle": "Producers", "artists": [{ "name": "Paul Aubry" }] },
+    ] }))
+}
+
+async fn musicbrainz(Path(path): Path<String>, Query(query): Query<HashMap<String, String>>) -> Json<Value> {
+    Json(match path.split('/').next().unwrap() {
+        "url" => json!({ "relations": [{ "artist": { "id": format!("mb-{}", query["resource"].rsplit('/').next().unwrap()) } }] }),
+        "artist" => json!({ "relations": [{ "type": "wikidata", "url": { "resource": "https://www.wikidata.org/wiki/Q1" } }] }),
+        _ if path == "recording" => json!({ "recordings": [{ "id": "rec-1" }] }),
+        _ => json!({ "relations": [{ "type": "producer", "artist": { "name": "Paul Aubry" } }] }),
+    })
+}
+
+async fn listenbrainz(Path(path): Path<String>) -> Json<Value> {
+    let rows = |key: &str, rows: Vec<Value>| Json(json!({ "payload": { key: rows } }));
+    match path.as_str() {
+        "stats/sitewide/recordings" => {
+            rows("recordings", (0..12).map(|n| json!({ "artist_name": ARTISTS[n % ARTISTS.len()], "track_name": NAMES[n] })).collect())
+        }
+        "stats/sitewide/artists" => rows("artists", ARTISTS.iter().map(|name| json!({ "artist_name": name })).collect()),
+        _ => {
+            let near = |(number, name): (usize, &&str)| {
+                (format!("mb-{number}"), json!([{ "similar_artist_mbid": format!("mb-{number}"), "similar_artist_name": name }]))
+            };
+            Json(ARTISTS.iter().enumerate().skip(1).map(near).collect::<Map<_, _>>().into())
+        }
+    }
 }
 
 /// Les adresses internes nomment les titres en hexadécimal.
@@ -470,7 +585,12 @@ fn read(shared: &Shared, name: &str, parts: &[&str], query: &HashMap<String, Str
             catalog.playlist(number, changed.names.get(&number).map_or(PLAYLISTS[number % PLAYLISTS.len()], String::as_str), name)
         }
         ["playlists", _, "items"] => page(changed.list(number).iter().map(|uri| row(catalog.item(uri))).collect()),
-        ["tracks", _] => catalog.track(number),
+        ["tracks"] => json!({ "tracks": query["ids"].split(',').map(|id| catalog.item(id)).collect::<Vec<_>>() }),
+        ["tracks", _] => {
+            let mut track = catalog.track(number);
+            track["external_ids"] = json!({ "isrc": "FRTEST000001" });
+            track
+        }
         ["episodes", _] => catalog.episode(number),
         ["albums", _] => {
             let mut album = catalog.album(number);
@@ -486,8 +606,8 @@ fn read(shared: &Shared, name: &str, parts: &[&str], query: &HashMap<String, Str
         ["shows", _, "episodes"] | ["audiobooks", _, "chapters"] => page((0..30).map(|number| catalog.episode(number)).collect()),
         ["search"] => {
             let all: [(&str, Vec<Value>); 7] = [
-                ("track", catalog.tracks(0..35)),
-                ("artist", (0..7).map(|number| catalog.artist(number)).collect()),
+                ("track", catalog.tracks(found(query, &NAMES, 35))),
+                ("artist", found(query, &ARTISTS, 7).into_iter().map(|number| catalog.artist(number)).collect()),
                 ("album", catalog_albums(catalog)),
                 ("playlist", vec![Value::Null, catalog.playlist(LABEL, "Sélection du label", "label")]),
                 ("show", (0..4).map(|number| catalog.show('s', number)).collect()),
@@ -503,6 +623,13 @@ fn read(shared: &Shared, name: &str, parts: &[&str], query: &HashMap<String, Str
         }
         _ => return None,
     })
+}
+
+/// Le catalogue entier, sauf si la recherche nomme exactement une de ses entrées : elle passe devant.
+fn found(query: &HashMap<String, String>, names: &[&str], count: usize) -> Vec<usize> {
+    let text = &query["q"];
+    let best = names.iter().position(|name| text.contains(name)).unwrap_or(0);
+    std::iter::once(best).chain((0..count).filter(|number| *number != best)).collect()
 }
 
 fn catalog_albums(catalog: &Catalog) -> Vec<Value> {
@@ -570,6 +697,11 @@ fn write(shared: &Shared, name: &str, method: &Method, parts: &[&str], query: &H
                 }
                 "volume" => speaker.volume = query["volume_percent"].parse().unwrap(),
                 _ => {}
+            }
+        }
+        ("POST", ["me", "player", "queue"]) => {
+            if let Some(player) = shared.players.lock().unwrap().get(name) {
+                player.enqueue(shared.catalog.item(&query["uri"]));
             }
         }
         ("PUT", ["me", "player", "play"]) => {

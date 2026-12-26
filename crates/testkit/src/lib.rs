@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
-use unisson_core::{Command, Config, Core, State, Updates};
+use unisson_core::{Command, Config, Core, OpenData, State, Updates};
 
 pub use player::FakePlayer;
 pub use releases::{Publisher, package};
@@ -98,6 +98,12 @@ impl World {
             spotify_api: self.spotify.url.clone(),
             lyrics_api: self.spotify.url.clone(),
             spotify_jams: Some(self.spotify.url.clone()),
+            open_data: OpenData {
+                musicbrainz: self.spotify.url.clone(),
+                listenbrainz: self.spotify.url.clone(),
+                wikidata: self.spotify.url.clone(),
+                wikipedia: self.spotify.url.clone(),
+            },
             updates,
             browser: |_| Ok(()),
         };

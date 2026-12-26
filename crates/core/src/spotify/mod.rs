@@ -5,7 +5,7 @@ mod auth;
 mod cache;
 pub mod model;
 
-pub use api::{Api, Control, Play, RepeatMode};
+pub use api::{Api, Control, Play, RepeatMode, plain};
 pub use auth::Auth;
 
 #[derive(Debug, Clone, thiserror::Error)]

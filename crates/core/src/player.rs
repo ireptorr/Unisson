@@ -201,6 +201,7 @@ pub struct SdkState {
 #[derive(Debug, Deserialize)]
 struct TrackWindow {
     current_track: Option<SdkTrack>,
+    next_tracks: Option<Vec<serde::de::IgnoredAny>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -235,6 +236,13 @@ struct SdkAlbum {
 
 fn named(name: String, uri: Option<String>) -> Named {
     Named { id: uri.as_deref().and_then(|uri| uri.rsplit(':').next()).filter(|id| !id.is_empty()).map(str::to_owned), name }
+}
+
+impl SdkState {
+    /// Rien ne suit ce titre dans la liste en cours. Faux tant que le lecteur ne le dit pas.
+    pub fn last(&self) -> bool {
+        self.track_window.next_tracks.as_ref().is_some_and(Vec::is_empty)
+    }
 }
 
 impl SdkTrack {
@@ -272,6 +280,7 @@ mod tests {
             "artists":[{"name":"X","uri":"spotify:artist:x1"}],
             "album":{"name":"Al","uri":"spotify:album:y1","images":[{"url":"p","width":64},{"url":"g","width":640}]}},"next_tracks":[]}}}"#;
         let PageEvent::State { state } = serde_json::from_str(json).unwrap() else { panic!() };
+        assert!(state.as_ref().unwrap().last());
         let mut player = Player::default();
         player.apply(state);
         let track = player.track.clone().unwrap();

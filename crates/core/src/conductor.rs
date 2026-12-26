@@ -10,13 +10,16 @@ use tokio::time::Instant;
 use unisson_protocol::{ClientMessage, JamAction, JamState, MessageBody, ServerMessage};
 
 use crate::Wake;
+use crate::discover::Discover;
 use crate::jam::{CHECK, Follower, Order, Outside};
+use crate::listens::{Listen, Listens};
+use crate::plan::Plan;
 use crate::player::{PageEvent, PageOrder, Status as PlayerStatus, loudness};
-use crate::settings::{self, Preferences, Settings};
-use crate::social::{Link, Status};
-use crate::spotify::model::{Card, Device, Playback, PlaylistEdit, Track};
+use crate::settings::{self, Last, Preferences, Settings};
+use crate::social::{Link, Status, now_ms};
+use crate::spotify::model::{Card, Device, Named, Playback, PlaylistEdit, Track};
 use crate::spotify::{Api, Auth, Control, Error, Play, RepeatMode};
-use crate::spotify_jam::{Ask, SpotifyJam};
+use crate::spotify_jam::{Ask, SpotifyJam, Step};
 use crate::state::{Conversation, Devices, Notice, Sleep, Social, State, shareable};
 use crate::texts::{self, Failure, HOST_ONLY, OFFLINE};
 
@@ -46,12 +49,21 @@ const REMOTE_IDLE: Duration = Duration::from_secs(25);
 const REMOTE_SETTLE: Duration = Duration::from_millis(900);
 /// Avance prise par le minuteur sur la fin du titre.
 const BEFORE_END: Duration = Duration::from_millis(350);
+/// Avance avec laquelle le titre suivant est confié à Spotify, qui ne le rend plus.
+const HAND_OVER: Duration = Duration::from_secs(10);
+/// Avance avec laquelle la suite automatique est cherchée.
+const LOOK_AHEAD: Duration = Duration::from_secs(25);
+const AUTOPLAY: usize = 20;
+/// Temps que met le lecteur à apprendre ce qui vient d'entrer dans sa file.
+const QUEUE_SETTLE: Duration = Duration::from_millis(350);
+/// En dessous, un titre a été passé, pas écouté. Comme chez Spotify.
+const LISTENED: Duration = Duration::from_secs(30);
 const COVER_DELAY: Duration = Duration::from_secs(2);
 const PLAYLIST_NAME_CHARS: usize = 100;
 const NO_WEBVIEW: &str = "Le lecteur a besoin de Microsoft Edge WebView2. Installe-le depuis le site de Microsoft, puis relance Unisson.";
 const DASHBOARD: &str = "https://developer.spotify.com/dashboard";
 
-type Browser = fn(&str) -> std::io::Result<()>;
+pub type Browser = fn(&str) -> std::io::Result<()>;
 
 /// Tout ce que l'interface peut demander.
 #[derive(Debug, Clone)]
@@ -93,6 +105,20 @@ pub enum Command {
     },
     Enqueue(Track),
     EnqueueAll(Arc<[Track]>),
+    /// Juste après le titre en cours.
+    PlayNext(Arc<[Track]>),
+    /// Joue un titre de la file maintenant.
+    JumpTo(u64),
+    Unqueue(u64),
+    /// Place un titre de la file avant un autre, ou à la fin.
+    MoveInQueue {
+        id: u64,
+        before: Option<u64>,
+    },
+    ClearQueue,
+    /// Lance des titres qui ressemblent à celui-ci.
+    Radio(RadioSeed),
+    ForgetListens,
     Toggle,
     Next,
     Previous,
@@ -172,6 +198,17 @@ pub enum Command {
     PlayUri(String),
 }
 
+/// Point de départ d'une radio.
+#[derive(Debug, Clone)]
+pub struct RadioSeed {
+    /// Titre, album, artiste ou playlist.
+    pub uri: String,
+    pub name: String,
+    pub artist: Option<Named>,
+    /// Joué en premier.
+    pub first: Option<Track>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SleepIn {
     Minutes(u16),
@@ -210,6 +247,45 @@ pub enum Input {
     Devices(Option<Vec<Device>>),
     Playback(Option<Playback>),
     PlaybackMissed,
+    /// Spotify n'a pas voulu d'un titre de la file.
+    Unplanned {
+        id: u64,
+        error: Error,
+    },
+    /// Passe au titre suivant.
+    Skip,
+    Radio {
+        seed: RadioSeed,
+        tracks: Vec<Track>,
+    },
+    /// Suite automatique trouvée pour ce titre.
+    Following {
+        uri: String,
+        tracks: Vec<Track>,
+        now: bool,
+    },
+}
+
+/// L'écoute en cours, comptée au fil des pauses.
+struct Listening {
+    track: Track,
+    at: u64,
+    heard: Duration,
+    since: Option<Instant>,
+}
+
+/// Ce avec quoi le chef d'orchestre travaille.
+pub struct Parts {
+    pub auth: Arc<Auth>,
+    pub api: Arc<Api>,
+    pub discover: Arc<Discover>,
+    pub listens: Arc<Listens>,
+    pub link: Arc<Link>,
+    pub jams: mpsc::UnboundedSender<(Ask, Option<String>)>,
+    pub settings: Arc<Settings>,
+    pub inputs: mpsc::UnboundedSender<Input>,
+    pub wake: Wake,
+    pub browser: Browser,
 }
 
 pub struct Conductor {
@@ -217,12 +293,22 @@ pub struct Conductor {
     published: watch::Sender<Arc<State>>,
     auth: Arc<Auth>,
     api: Arc<Api>,
+    discover: Arc<Discover>,
+    listens: Arc<Listens>,
     link: Arc<Link>,
     jams: mpsc::UnboundedSender<(Ask, Option<String>)>,
     settings: Arc<Settings>,
     inputs: mpsc::UnboundedSender<Input>,
     wake: Wake,
     browser: Browser,
+    plan: Plan,
+    /// Le lecteur ne connaît rien après le titre en cours.
+    ending: bool,
+    /// Titre pour lequel la suite automatique a déjà été demandée.
+    followed: Option<String>,
+    listening: Option<Listening>,
+    /// Où reprendre au premier appui sur Lecture.
+    resume: Option<Last>,
     page: Option<mpsc::Sender<PageOrder>>,
     device: Option<String>,
     player_missing: bool,
@@ -267,28 +353,26 @@ fn steps(from: &[usize], before: usize) -> Vec<(usize, usize)> {
 }
 
 impl Conductor {
-    #[expect(clippy::too_many_arguments, reason = "appelé une seule fois, au démarrage")]
-    pub fn new(
-        auth: Arc<Auth>,
-        api: Arc<Api>,
-        link: Arc<Link>,
-        jams: mpsc::UnboundedSender<(Ask, Option<String>)>,
-        settings: Arc<Settings>,
-        inputs: mpsc::UnboundedSender<Input>,
-        wake: Wake,
-        browser: Browser,
-    ) -> Self {
+    pub fn new(parts: Parts) -> Self {
+        let Parts { auth, api, discover, listens, link, jams, settings, inputs, wake, browser } = parts;
         let mut conductor = Self {
             state: State::default(),
             published: watch::Sender::new(Arc::default()),
             auth,
             api,
+            discover,
+            listens,
             link,
             jams,
             settings,
             inputs,
             wake,
             browser,
+            plan: Plan::default(),
+            ending: false,
+            followed: None,
+            listening: None,
+            resume: None,
             page: None,
             device: None,
             player_missing: false,
@@ -312,6 +396,14 @@ impl Conductor {
         }
         conductor.state.recent = Arc::new(values.recent);
         conductor.read_session();
+        if let Some(last) = values.last.filter(|_| conductor.state.session.logged_in) {
+            let player = &mut conductor.state.player;
+            player.duration = Duration::from_millis(last.track.duration_ms);
+            player.jump(Duration::from_millis(last.position_ms));
+            player.context.clone_from(&last.context);
+            player.track = Some(last.track.clone());
+            conductor.resume = Some(last);
+        }
         conductor.publish();
         conductor
     }
@@ -345,6 +437,7 @@ impl Conductor {
 
     fn publish(&mut self) {
         self.state.session.outdated = self.auth.outdated();
+        self.state.plan = self.plan.items();
         self.published.send_replace(Arc::new(self.state.clone()));
         (self.wake)();
     }
@@ -354,10 +447,9 @@ impl Conductor {
         let jam = self.state.social.jam.is_some().then_some(self.next_check);
         let play = self.waiting_play.as_ref().map(|(_, until)| *until);
         let volume = self.remote_volume.map(|(_, due)| due);
-        [notice, jam, play, self.activity_due, self.volume_due, self.remote_due, volume, self.sleep_due(Instant::now())]
-            .into_iter()
-            .flatten()
-            .min()
+        let now = Instant::now();
+        let due = [self.sleep_due(now), self.hand_over_due(now), self.following_due(now)];
+        [notice, jam, play, self.activity_due, self.volume_due, self.remote_due, volume].into_iter().chain(due).flatten().min()
     }
 
     /// Instant où le minuteur doit couper le son.
@@ -406,6 +498,13 @@ impl Conductor {
         if self.sleep_due(now).is_some_and(|due| due <= now) {
             self.fall_asleep();
             changed = true;
+        }
+        if self.hand_over_due(now).is_some_and(|due| due <= now) {
+            self.hand_over(false);
+            changed = true;
+        }
+        if self.following_due(now).is_some_and(|due| due <= now) {
+            self.find_following(false);
         }
         if self.remote_due.is_some_and(|due| due <= now) {
             self.remote_due = None;
@@ -470,6 +569,20 @@ impl Conductor {
         session.ready_made = settings::ready_made();
         session.friends_off = values.friends_off;
         session.preferences = values.preferences;
+        self.open_sources();
+    }
+
+    /// Règle ce que les suggestions ont le droit d'interroger.
+    fn open_sources(&mut self) {
+        let outside = self.state.session.preferences.discover;
+        let changed = match self.state.spotify_jam.step {
+            // Un va-et-vient : ce qui était permis le reste.
+            Step::Busy => self.discover.allow_outside(outside),
+            step => self.discover.allow(step == Step::Ready, outside),
+        };
+        if changed {
+            self.state.sources += 1;
+        }
     }
 
     fn change_settings(&mut self, change: impl FnOnce(&mut settings::Values)) -> bool {
@@ -483,7 +596,13 @@ impl Conductor {
 
     /// Compte connecté, déconnecté ou remplacé : rien de l'ancien ne doit rester.
     fn session_changed(&mut self) {
+        self.finish_listening();
         self.api.forget_everything();
+        self.discover.forget_everything();
+        self.plan = Plan::default();
+        self.resume = None;
+        self.change_settings(|values| values.last = None);
+        self.state.station = None;
         self.device = None;
         self.waiting_play = None;
         self.announced = None;
@@ -541,6 +660,7 @@ impl Conductor {
                     self.open_in_browser(page);
                 }
                 self.state.spotify_jam = jam;
+                self.open_sources();
             }
             Input::SpotifyJamLoggedIn => self.ask_spotify(Ask::Open),
             Input::Library(text) => {
@@ -563,7 +683,176 @@ impl Conductor {
             }
             Input::Playback(playback) => self.playback_read(playback),
             Input::PlaybackMissed => self.remote_due = Some(Instant::now() + REMOTE_IDLE),
+            Input::Unplanned { id, error } => {
+                self.plan.refused(id);
+                self.notify(Failure::from(error).to_string());
+            }
+            Input::Skip => self.order(PageOrder::Next),
+            Input::Radio { seed, tracks } => self.start_radio(seed, tracks),
+            Input::Following { uri, tracks, now } => self.following_found(&uri, tracks, now),
         }
+    }
+
+    // --- File et suite automatique ---------------------------------------------
+
+    /// Vrai quand la file d'Unisson commande : ni jam, ni autre appareil.
+    fn here(&self) -> bool {
+        self.state.devices.remote.is_none() && self.state.social.jam.is_none() && self.state.spotify_jam.room.is_none()
+    }
+
+    fn hand_over_due(&self, now: Instant) -> Option<Instant> {
+        self.plan.head().filter(|_| self.here() && self.state.player.repeat != RepeatMode::Track)?;
+        Some(now + self.state.player.left(now.into_std())?.saturating_sub(HAND_OVER))
+    }
+
+    /// Confie le premier titre de la file à Spotify, et y passe tout de suite si `skip`.
+    fn hand_over(&mut self, skip: bool) {
+        let Some(device) = self.device.clone() else { return };
+        let Some(item) = self.plan.send() else { return };
+        let api = Arc::clone(&self.api);
+        self.spawn(async move {
+            if let Err(error) = api.enqueue(&device, &item.track.uri).await {
+                return Ok(Some(Input::Unplanned { id: item.id, error }));
+            }
+            if skip {
+                tokio::time::sleep(QUEUE_SETTLE).await;
+            }
+            Ok(skip.then_some(Input::Skip))
+        });
+    }
+
+    fn jump_to(&mut self, id: u64) {
+        let Some(device) = self.device.clone() else { return };
+        let Some((track, sent)) = self.plan.jump(id) else { return };
+        let (api, inputs) = (Arc::clone(&self.api), self.inputs.clone());
+        self.spawn(async move {
+            api.enqueue(&device, &track.uri).await?;
+            tokio::time::sleep(QUEUE_SETTLE).await;
+            // Ceux que Spotify avait déjà passent devant.
+            for _ in 0..sent {
+                let _ = inputs.send(Input::Skip);
+            }
+            Ok(Some(Input::Skip))
+        });
+    }
+
+    /// Titre dont il faut chercher la suite.
+    fn to_follow(&self) -> Option<&Track> {
+        let track = self.state.player.track.as_ref()?;
+        let wanted = self.ending
+            && self.here()
+            && self.plan.is_empty()
+            && self.state.session.preferences.autoplay
+            && self.state.player.repeat == RepeatMode::Off
+            && !track.is_episode();
+        wanted.then_some(track)
+    }
+
+    fn following_due(&self, now: Instant) -> Option<Instant> {
+        self.to_follow().filter(|track| self.followed.as_ref() != Some(&track.uri))?;
+        Some(now + self.state.player.left(now.into_std())?.saturating_sub(LOOK_AHEAD))
+    }
+
+    fn find_following(&mut self, now: bool) {
+        let Some(track) = self.to_follow().cloned() else { return };
+        self.followed = Some(track.uri.clone());
+        let discover = Arc::clone(&self.discover);
+        self.spawn(async move {
+            // Sans suite, la musique s'arrête : ce n'est pas une erreur à annoncer.
+            let tracks = discover.radio(&track.uri, track.artists.first()).await.unwrap_or_default();
+            Ok(Some(Input::Following { uri: track.uri, tracks, now }))
+        });
+    }
+
+    fn following_found(&mut self, uri: &str, tracks: Vec<Track>, now: bool) {
+        if !self.to_follow().is_some_and(|track| track.uri == uri) {
+            return;
+        }
+        let heard: HashSet<String> = self.listens.all().iter().rev().take(LIST_BATCH).map(|listen| listen.uri.clone()).collect();
+        let tracks: Vec<Track> = tracks.into_iter().filter(|track| self.allows(track) && track.uri != uri).collect();
+        let fresh: Vec<Track> = tracks.iter().filter(|track| !heard.contains(&track.uri)).cloned().collect();
+        let chosen = if fresh.is_empty() { tracks } else { fresh };
+        self.plan.automatic(chosen.into_iter().take(AUTOPLAY));
+        if now {
+            self.hand_over(true);
+        }
+    }
+
+    fn start_radio(&mut self, seed: RadioSeed, tracks: Vec<Track>) {
+        let first = seed.first.as_ref().map(|track| track.uri.clone());
+        let list: Vec<Track> =
+            seed.first.into_iter().chain(tracks.into_iter().filter(|track| Some(&track.uri) != first.as_ref())).collect();
+        if list.len() < 2 {
+            return self.notify("Pas assez de titres proches pour une radio.");
+        }
+        self.play_all(&list, None);
+        if self.state.social.jam.is_none() {
+            self.state.station = Some(seed.name);
+        }
+    }
+
+    /// Faux pour un titre retiré du catalogue, ou explicite quand l'utilisateur n'en veut pas.
+    fn allows(&self, track: &Track) -> bool {
+        track.playable && !(track.explicit && self.state.session.preferences.hide_explicit)
+    }
+
+    // --- Écoutes -----------------------------------------------------------------
+
+    fn count_listening(&mut self) {
+        let now = Instant::now();
+        if let Some(listening) = &mut self.listening
+            && let Some(since) = listening.since.take()
+        {
+            listening.heard += now - since;
+        }
+        let player = &self.state.player;
+        let same = self.listening.as_ref().is_some_and(|listening| {
+            // Au-delà de sa durée, le titre a recommencé.
+            player.is_current(&listening.track.uri) && listening.heard < player.duration.max(LISTENED)
+        });
+        if !same {
+            self.finish_listening();
+            let track = self.state.player.track.clone();
+            self.listening = track.map(|track| Listening { track, at: now_ms(), heard: Duration::ZERO, since: None });
+        }
+        if let Some(listening) = self.listening.as_mut().filter(|_| !self.state.player.paused) {
+            listening.since = Some(now);
+        }
+    }
+
+    fn finish_listening(&mut self) {
+        let Some(listening) = self.listening.take() else { return };
+        let heard = listening.heard + listening.since.map_or(Duration::ZERO, |since| since.elapsed());
+        let short = Duration::from_millis(listening.track.duration_ms / 2);
+        if heard >= LISTENED.min(short.max(Duration::from_secs(1))) && self.state.session.preferences.keep_listens {
+            let heard = u64::try_from(heard.as_millis()).unwrap_or(0);
+            self.listens.add(Listen::new(&listening.track, listening.at, heard));
+            self.state.listened += 1;
+        }
+    }
+
+    /// Retient où en est la musique, pour le prochain lancement.
+    fn keep_place(&mut self) {
+        let player = &self.state.player;
+        if !self.here() || self.resume.is_some() {
+            return;
+        }
+        let Some(track) = player.track.clone() else { return };
+        let position = player.position_at(std::time::Instant::now());
+        let last = Last { track, context: player.context.clone(), position_ms: u64::try_from(position.as_millis()).unwrap_or(0) };
+        self.change_settings(|values| values.last = Some(last));
+    }
+
+    fn play_resumed(&mut self) -> bool {
+        let Some(last) = self.resume.take() else { return false };
+        let position_ms = last.position_ms;
+        let play = if last.context.is_some() {
+            Play { context: last.context, uris: Vec::new(), start: Some(last.track.uri), position_ms }
+        } else {
+            Play { context: None, uris: vec![last.track.uri], start: None, position_ms }
+        };
+        self.play(play);
+        true
     }
 
     // --- Lecteur -----------------------------------------------------------
@@ -593,7 +882,7 @@ impl Conductor {
                 self.state.player.status = PlayerStatus::Ready;
                 if let Some((play, _)) = self.waiting_play.take() {
                     self.play(play);
-                } else if self.state.player.track.is_none() {
+                } else if self.state.player.track.is_none() || self.resume.is_some() {
                     // La musique joue peut-être déjà sur le téléphone.
                     self.read_playback();
                 }
@@ -630,6 +919,8 @@ impl Conductor {
             return;
         }
         self.leave_remote();
+        self.resume = None;
+        self.ending = state.last();
         self.change_player(|player| player.apply(Some(state)));
     }
 
@@ -650,8 +941,14 @@ impl Conductor {
                 Ok(saved.map(|saved| Input::Saved { uri, saved }))
             });
         }
+        if uri != before {
+            let player = &self.state.player;
+            self.plan.played(|uri| player.is_current(uri));
+        }
+        self.count_listening();
         if uri != before || pause_changed {
             self.activity_due = Some(Instant::now() + ACTIVITY_DELAY);
+            self.keep_place();
         }
         if pause_changed {
             self.heed_outside_change();
@@ -706,6 +1003,7 @@ impl Conductor {
         }
         self.remote_due = Some(Instant::now() + self.next_reading(&playback));
         self.state.devices.remote = Some(playback.device.clone());
+        self.resume = None;
         self.change_player(|player| player.follow(playback));
     }
 
@@ -781,6 +1079,10 @@ impl Conductor {
         if let Some(context) = &play.context {
             self.remember(&context.clone());
         }
+        self.resume = None;
+        self.state.station = None;
+        self.followed = None;
+        self.plan.drop_automatic();
         if self.state.devices.remote.is_some() {
             self.remote_due = Some(Instant::now() + REMOTE_SETTLE);
         } else if self.player_missing {
@@ -849,6 +1151,16 @@ impl Conductor {
     }
 
     fn toggle(&mut self) {
+        if self.here() && self.state.player.paused {
+            if self.play_resumed() {
+                return;
+            }
+            if self.state.player.track.is_none()
+                && let Some(track) = self.plan.take()
+            {
+                return self.play(Play { context: None, uris: vec![track.uri], start: None, position_ms: 0 });
+            }
+        }
         let social = &self.state.social;
         let Some(jam) = &social.jam else {
             let paused = self.state.player.paused;
@@ -897,6 +1209,11 @@ impl Conductor {
             }
             return;
         }
+        if self.here() {
+            self.notify(format!("« {} » ajouté à la file.", track.name));
+            self.plan.last([track]);
+            return;
+        }
         self.with_device(move |api, device| async move {
             api.enqueue(&device, &track.uri).await?;
             Ok(Some(Input::Queued(format!("« {} » ajouté à la file.", track.name))))
@@ -910,6 +1227,11 @@ impl Conductor {
         }
         if let [track] = &*tracks {
             return self.enqueue(track.clone());
+        }
+        if self.here() {
+            let allowed: Vec<Track> = tracks.iter().filter(|track| self.allows(track)).cloned().collect();
+            self.notify(format!("{} titres ajoutés à la file.", allowed.len()));
+            return self.plan.last(allowed);
         }
         let count = tracks.len().min(QUEUE_BATCH);
         if self.state.social.jam.is_some() {
@@ -927,8 +1249,20 @@ impl Conductor {
         });
     }
 
+    fn play_next(&mut self, tracks: Arc<[Track]>) {
+        if !self.here() {
+            return self.enqueue_all(tracks);
+        }
+        self.notify(match &*tracks {
+            [track] => format!("« {} » jouera ensuite.", track.name),
+            _ => format!("{} titres joueront ensuite.", tracks.len()),
+        });
+        self.plan.first(tracks.iter().cloned());
+    }
+
     fn play_shuffled(&mut self, tracks: &[Track], context: Option<String>) {
-        let playable: Vec<&Track> = tracks.iter().filter(|track| track.playable).collect();
+        let context = self.without_explicit(context, tracks);
+        let playable: Vec<&Track> = tracks.iter().filter(|track| self.allows(track)).collect();
         let pick = || crate::random::below(playable.len());
         if self.state.social.jam.is_some() || context.is_none() {
             let mut mixed: Vec<Track> = playable.into_iter().cloned().collect();
@@ -946,9 +1280,15 @@ impl Conductor {
         }
     }
 
+    /// Spotify lit une liste entière sans rien sauter : pour en ôter des titres, il faut les lui donner un par un.
+    fn without_explicit(&self, context: Option<String>, tracks: &[Track]) -> Option<String> {
+        context.filter(|_| tracks.iter().all(|track| !track.playable || self.allows(track)))
+    }
+
     fn play_all(&mut self, tracks: &[Track], context: Option<String>) {
         if self.state.social.jam.is_none() {
-            let uris = tracks.iter().filter(|track| track.playable).take(LIST_BATCH).map(|track| track.uri.clone()).collect();
+            let context = self.without_explicit(context, tracks);
+            let uris = tracks.iter().filter(|track| self.allows(track)).take(LIST_BATCH).map(|track| track.uri.clone()).collect();
             return self.play(Play { context, uris, start: None, position_ms: 0 });
         }
         let mut shared = tracks.iter().filter_map(shareable).take(JAM_BATCH);
@@ -1006,6 +1346,7 @@ impl Conductor {
                 if self.change_settings(|values| values.preferences = preferences) && relink {
                     self.link.restart();
                 }
+                self.open_sources();
             }
             Command::OpenDashboard => self.open_in_browser(DASHBOARD),
             Command::Login => match self.auth.begin() {
@@ -1045,7 +1386,32 @@ impl Conductor {
             }
             Command::Enqueue(track) => self.enqueue(track),
             Command::EnqueueAll(tracks) => self.enqueue_all(tracks),
+            Command::PlayNext(tracks) => self.play_next(tracks),
+            Command::JumpTo(id) => self.jump_to(id),
+            Command::Unqueue(id) => self.plan.remove(id),
+            Command::MoveInQueue { id, before } => self.plan.move_before(id, before),
+            Command::ClearQueue => self.plan.clear(),
+            Command::Radio(seed) => {
+                self.notify(format!("Radio de « {} »…", seed.name));
+                let discover = Arc::clone(&self.discover);
+                self.spawn(async move {
+                    let tracks = discover.radio(&seed.uri, seed.artist.as_ref()).await?;
+                    Ok(Some(Input::Radio { seed, tracks }))
+                });
+            }
+            Command::ForgetListens => match self.listens.clear() {
+                Ok(()) => {
+                    self.state.listened += 1;
+                    self.notify("Historique d'écoute effacé.");
+                }
+                Err(error) => {
+                    tracing::error!(%error, "historique d'écoute non effacé");
+                    self.notify("L'historique n'a pas pu être effacé.");
+                }
+            },
             Command::Toggle => self.toggle(),
+            Command::Next if self.here() && self.plan.head().is_some() && self.state.player.track.is_some() => self.hand_over(true),
+            Command::Next if self.to_follow().is_some() => self.find_following(true),
             Command::Next => {
                 if !self.through_jam(JamAction::Next) && !self.control(Control::Next) {
                     self.order(PageOrder::Next);
@@ -1250,17 +1616,20 @@ impl Conductor {
                 None => self.notify("Ce titre ne se partage pas."),
             };
         }
-        let play = if context.is_some() {
+        let play = if self.without_explicit(context.clone(), tracks).is_some() {
             Play { context, uris: Vec::new(), start: Some(track.uri.clone()), position_ms: 0 }
         } else {
-            let uris = tracks[start..].iter().filter(|track| track.playable).take(LIST_BATCH).map(|track| track.uri.clone()).collect();
+            let uris = tracks[start..].iter().filter(|track| self.allows(track)).take(LIST_BATCH).map(|track| track.uri.clone()).collect();
             Play { context: None, uris, start: None, position_ms: 0 }
         };
         self.play(play);
     }
 
     fn seek(&mut self, position: Duration) {
-        if self.control(Control::Seek(position)) {
+        if let Some(resume) = &mut self.resume {
+            resume.position_ms = u64::try_from(position.as_millis()).unwrap_or(0);
+            self.state.player.jump(position);
+        } else if self.control(Control::Seek(position)) {
             self.state.player.jump(position);
         } else {
             self.seek_locally(position);
@@ -1472,6 +1841,10 @@ impl Conductor {
             return;
         };
         self.leave_remote();
+        if self.resume.take().is_some() {
+            // Rien ne joue vraiment : le jam doit lancer son titre lui-même.
+            self.state.player.track = None;
+        }
         let Some(before) = before.filter(|before| before.code == jam.code) else {
             self.state.social.detached = false;
             self.follower = Follower::default();
@@ -1488,6 +1861,13 @@ impl Conductor {
             self.follower.interrupt();
             self.follow_jam();
         }
+    }
+}
+
+impl Drop for Conductor {
+    fn drop(&mut self) {
+        self.finish_listening();
+        self.keep_place();
     }
 }
 

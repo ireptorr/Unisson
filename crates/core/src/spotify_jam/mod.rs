@@ -28,7 +28,7 @@ use crate::secrets::Secrets;
 use crate::spotify::{Auth, Error, Result};
 use crate::texts::Failure;
 pub use chats::{Chat, ChatAsk, ChatBody, ChatMessage, ChatTarget, Chats, OpenChat, Request, preview as chat_preview};
-use door::Door;
+pub use door::{Door, Operation};
 pub use friends::{Friends, SpotifyFriend, SpotifyProfile};
 
 /// Assez pour voir arriver quelqu'un, sans harceler Spotify.
@@ -175,12 +175,11 @@ struct Jams {
 pub fn start(
     auth: Arc<Auth>,
     http: reqwest::Client,
-    fake: Option<String>,
+    door: Door,
     inputs: mpsc::UnboundedSender<Input>,
 ) -> (mpsc::UnboundedSender<(Ask, Option<String>)>, mpsc::UnboundedSender<ProfileAsk>) {
     let (asks, inbox) = mpsc::unbounded_channel();
     let (profiles, wanted) = mpsc::unbounded_channel();
-    let door = Door::new(Arc::clone(&auth), http.clone(), fake);
     let jams = Jams {
         auth,
         http,
