@@ -201,6 +201,8 @@ struct Shared {
 
 /// Lien d'invitation de ce Jam.
 pub const JAM_LINK: &str = "https://open.spotify.com/socialsession/JamDeTest1234?si=x";
+/// Celui que Spotify donne pour inviter.
+pub const JAM_SHORT_LINK: &str = "https://spotify.link/JamCourt";
 
 #[derive(Clone)]
 pub struct Spotify {
@@ -227,6 +229,7 @@ impl Spotify {
             .route("/api/get", on_get(lyrics))
             .route("/image/{number}", on_get(image))
             .route("/social-connect/v2/sessions/{*path}", axum::routing::any(jam))
+            .route("/url-dispenser/v1/generate-url", post(|| async { Json(json!({ "shareable_url": JAM_SHORT_LINK })) }))
             .route("/presence-view/v1/buddylist", on_get(buddies))
             .route("/v1/{*path}", axum::routing::any(api))
             .with_state(Arc::clone(&shared));
