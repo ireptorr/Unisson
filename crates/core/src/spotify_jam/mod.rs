@@ -8,6 +8,7 @@
 //! Les routes viennent de Starless (MIT, Bairon Villar) et de spotify-group-session.
 
 mod door;
+mod friends;
 mod link;
 
 use std::sync::Arc;
@@ -24,9 +25,11 @@ use crate::secrets::Secrets;
 use crate::spotify::{Auth, Error, Result};
 use crate::texts::Failure;
 use door::Door;
+pub use friends::{Friends, SpotifyFriend};
 
 /// Assez pour voir arriver quelqu'un, sans harceler Spotify.
 const REFRESH: Duration = Duration::from_secs(12);
+const REFRESH_FRIENDS: Duration = Duration::from_secs(60);
 const SCOPES: &str = "streaming user-read-private user-read-playback-state user-modify-playback-state user-read-currently-playing";
 
 /// Ce que l'interface montre des Jams de Spotify.
@@ -36,6 +39,8 @@ pub struct SpotifyJam {
     /// Page de connexion en cours, à recopier si le navigateur ne s'ouvre pas.
     pub login_page: Option<String>,
     pub room: Option<Room>,
+    /// Amis suivis sur Spotify et leur dernière écoute.
+    pub friends: Friends,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -73,6 +78,8 @@ pub enum Ask {
     /// Lien ou code d'invitation.
     Join(String),
     Leave,
+    /// Titres à mettre dans la file du Jam.
+    Enqueue(Vec<String>),
     /// Accord retiré : la connexion est effacée.
     Forget,
 }
@@ -127,6 +134,9 @@ struct Jams {
     inputs: mpsc::UnboundedSender<Input>,
     shown: SpotifyJam,
     next_refresh: Instant,
+    next_friends: Instant,
+    /// La forme de la liste complète n'est notée qu'une fois par lancement.
+    feed_noted: bool,
 }
 
 /// Lance la tâche des Jams. Elle n'appelle Spotify qu'après une première demande.
@@ -139,7 +149,16 @@ pub fn start(
 ) -> mpsc::UnboundedSender<(Ask, Option<String>)> {
     let (asks, inbox) = mpsc::unbounded_channel();
     let door = Door::new(Arc::clone(&auth), http.clone(), fake);
-    let jams = Jams { auth, http, door, inputs, shown: SpotifyJam::default(), next_refresh: Instant::now() };
+    let jams = Jams {
+        auth,
+        http,
+        door,
+        inputs,
+        shown: SpotifyJam::default(),
+        next_refresh: Instant::now(),
+        next_friends: Instant::now(),
+        feed_noted: false,
+    };
     tokio::spawn(jams.run(inbox));
     asks
 }
@@ -148,21 +167,36 @@ impl Jams {
     async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<(Ask, Option<String>)>) {
         loop {
             let watching = self.shown.room.is_some();
+            let connected = matches!(self.shown.step, Step::Ready | Step::Busy);
             tokio::select! {
                 ask = inbox.recv() => {
                     let Some((ask, device)) = ask else { return };
                     if let Err(error) = self.answer(ask, device.as_deref()).await {
                         self.failed(&error);
                     }
+                    self.next_refresh = Instant::now() + REFRESH;
                 }
-                () = sleep_until(self.next_refresh), if watching => self.refresh().await,
+                () = sleep_until(self.next_refresh), if watching => {
+                    self.refresh().await;
+                    self.next_refresh = Instant::now() + REFRESH;
+                }
+                () = sleep_until(self.next_friends), if connected => {
+                    self.refresh_friends().await;
+                    self.next_friends = Instant::now() + REFRESH_FRIENDS;
+                }
             }
-            self.next_refresh = Instant::now() + REFRESH;
         }
     }
 
     fn show(&mut self, step: Step, room: Option<Room>) {
-        self.publish(SpotifyJam { step, login_page: None, room });
+        let friends = if matches!(step, Step::Off | Step::LoggedOut) {
+            // La connexion suivante relira la liste tout de suite.
+            self.next_friends = Instant::now();
+            Friends::Loading
+        } else {
+            self.shown.friends.clone()
+        };
+        self.publish(SpotifyJam { step, login_page: None, room, friends });
     }
 
     fn publish(&mut self, next: SpotifyJam) {
@@ -206,7 +240,7 @@ impl Jams {
             }
             Ask::Login => {
                 let page = self.auth.begin()?;
-                self.publish(SpotifyJam { step: Step::LoggedOut, login_page: Some(page.into()), room: None });
+                self.publish(SpotifyJam { step: Step::LoggedOut, login_page: Some(page.into()), room: None, friends: Friends::Loading });
             }
             Ask::Create => {
                 self.show(Step::Busy, None);
@@ -230,6 +264,21 @@ impl Jams {
                     }
                 }
             }
+            Ask::Enqueue(uris) => {
+                let room = self.shown.room.as_ref().ok_or(Error::NotFound)?;
+                let device = device.ok_or(Error::NotFound)?;
+                let path = format!("/social-connect/v2/sessions/{}/commands/from/{device}", room.id);
+                let count = uris.len();
+                for uri in uris {
+                    let answer: CommandAnswer = self.door.post_json(&path, &enqueue_command(&uri, device)).await?;
+                    if answer.status != COMMAND_DONE {
+                        tracing::warn!(status = answer.status, "titre refusé par le Jam");
+                        self.notify("Le Jam n'a pas pris ce titre. L'hôte en réserve peut-être le contrôle.");
+                        return Ok(());
+                    }
+                }
+                self.notify(if count > 1 { format!("{count} titres ajoutés au Jam.") } else { "Titre ajouté au Jam.".to_owned() });
+            }
             Ask::Forget => {
                 if let Some(room) = self.shown.room.take() {
                     // Au mieux : l'accord est retiré quoi que réponde Spotify.
@@ -241,6 +290,32 @@ impl Jams {
             }
         }
         Ok(())
+    }
+
+    async fn refresh_friends(&mut self) {
+        let friends = match self.door.get::<friends::RawList>(friends::LIST).await {
+            Ok(list) => list.friends(),
+            Err(Error::LoggedOut) => return self.failed(&Error::LoggedOut),
+            Err(error) => {
+                tracing::warn!(%error, "amis Spotify non lus");
+                // Une coupure passagère garde la liste déjà affichée.
+                if matches!(self.shown.friends, Friends::Known(_)) {
+                    return;
+                }
+                Friends::Failed
+            }
+        };
+        if let Friends::Known(list) = &friends {
+            tracing::info!(count = list.len(), "amis Spotify lus");
+        }
+        self.publish(SpotifyJam { friends, ..self.shown.clone() });
+        if !std::mem::replace(&mut self.feed_noted, true) {
+            let body = serde_json::json!({ "unused": true, "resultLimit": 100 });
+            match self.door.post_json::<serde_json::Value>(friends::FEED, &body).await {
+                Ok(feed) => tracing::info!(shape = friends::shape(&feed), "forme de la liste complète"),
+                Err(error) => tracing::info!(%error, "liste complète indisponible"),
+            }
+        }
     }
 
     /// Relit le Jam sans jamais en ouvrir un.
@@ -257,6 +332,32 @@ impl Jams {
             Err(error) => tracing::debug!(%error, "Jam de Spotify non relu"),
         }
     }
+}
+
+const COMMAND_DONE: &str = "RECOVERED";
+
+#[derive(Debug, Deserialize)]
+struct CommandAnswer {
+    status: String,
+}
+
+fn enqueue_command(uri: &str, device: &str) -> serde_json::Value {
+    let now = crate::social::now_ms();
+    // Deux demandes de même numéro passeraient pour un seul essai répété.
+    let number = || (0..32).map(|_| char::from(b"0123456789abcdef"[crate::random::below(16)])).collect::<String>();
+    serde_json::json!({
+        "command": {
+            "endpoint": "add_to_queue",
+            "track": { "uri": uri },
+            "options": { "override_restrictions": false, "only_for_local_device": false, "system_initiated": false },
+            "logging_params": {
+                "command_initiated_time": now, "command_received_time": now, "page_instance_ids": [], "interaction_ids": [],
+                "device_identifier": device, "command_id": number(),
+            },
+        },
+        "connection_type": "wlan",
+        "intent_id": number(),
+    })
 }
 
 fn with_device(path: &str, device: Option<&str>) -> String {

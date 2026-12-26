@@ -365,7 +365,7 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
         ui.painter().text(dot, Align2::CENTER_CENTER, waiting.min(9), strong(11.0), ON_MUSIC);
     }
     x -= 36.0;
-    let jam = cx.state.social.jam.is_some();
+    let jam = cx.state.social.jam.is_some() || cx.state.spotify_jam.room.is_some();
     let on = jam || history.current().route == Route::Jam;
     if IconButton::new(icons::HEADPHONES, "Jam").size(20.0).lit(on, PEOPLE).show(ui, pos2(x, y), id.with("jam")).clicked() {
         cx.go(Route::Jam);

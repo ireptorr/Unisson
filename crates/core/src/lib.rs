@@ -48,7 +48,9 @@ pub use crate::social::Status as LinkStatus;
 use crate::spotify::Auth;
 pub use crate::spotify::model;
 pub use crate::spotify::{Api, RepeatMode};
-pub use crate::spotify_jam::{Ask as SpotifyJamAsk, Member, Room, SpotifyJam, Step as SpotifyJamStep};
+pub use crate::spotify_jam::{
+    Ask as SpotifyJamAsk, Friends as SpotifyFriends, Member, Room, SpotifyFriend, SpotifyJam, Step as SpotifyJamStep,
+};
 pub use crate::state::{Conversation, Devices, Notice, Session, Sleep, Social, State, Thread, from_shared, shareable};
 pub use crate::texts::Failure;
 pub use unisson_protocol as protocol;

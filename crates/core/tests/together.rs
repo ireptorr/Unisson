@@ -7,7 +7,7 @@ use std::time::Duration;
 use testkit::{JAM_LINK, Person, SPEAKER, World, uri};
 use unisson_core::model::{PlaylistEdit, Track};
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
-use unisson_core::{Command, LinkStatus, Remote, SleepIn, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
+use unisson_core::{Command, LinkStatus, Preferences, Remote, SleepIn, SpotifyFriends, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -278,6 +278,16 @@ fn rejoint_un_jam_de_l_appli_spotify() {
     // Spotify apprend quel appareil doit jouer le Jam.
     assert!(world.spotify.calls().iter().any(|call| call.contains("/join/") && call.contains("local_device_id=")));
 
+    // Les amis Spotify arrivent par la même connexion, le plus récent d'abord.
+    let state =
+        lea.wait("amis Spotify", |state| matches!(&state.spotify_jam.friends, SpotifyFriends::Known(friends) if friends.len() == 2));
+    let SpotifyFriends::Known(friends) = &state.spotify_jam.friends else { unreachable!() };
+    assert_eq!((friends[0].name.as_str(), friends[0].track_uri.as_str()), ("Malik", uri(5).as_str()));
+
+    lea.core.send(Command::Enqueue(liked(&lea)[4].clone()));
+    noticed(&lea, "ajouté au Jam");
+    assert!(world.spotify.calls().iter().any(|call| call.contains("jam-1/commands/from/")));
+
     lea.core.send(Command::SpotifyJam(Ask::Leave));
     lea.wait("sortie", |state| state.spotify_jam.room.is_none() && state.spotify_jam.step == Step::Ready);
 
@@ -292,4 +302,14 @@ fn rejoint_un_jam_de_l_appli_spotify() {
     lea.wait("accord retiré", |state| state.spotify_jam.step == Step::Off);
     lea.core.send(Command::AllowSpotifyJams(true));
     lea.wait("connexion oubliée", |state| state.spotify_jam.step == Step::LoggedOut);
+}
+
+#[test]
+fn sans_les_codes_le_serveur_d_amis_reste_muet() {
+    let world = World::new();
+    let lea = world.person("lea");
+    lea.core.send(Command::Prefer(Preferences::default()));
+    lea.wait("serveur quitté", |state| state.social.status == LinkStatus::Off && state.social.me.is_none());
+    lea.core.send(Command::Prefer(Preferences { codes: true, ..Preferences::default() }));
+    lea.wait("serveur retrouvé", |state| state.social.me.is_some());
 }

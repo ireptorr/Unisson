@@ -34,6 +34,8 @@ pub struct Preferences {
     /// Fermer la fenêtre la réduit et laisse jouer la musique.
     pub close_minimizes: bool,
     pub searches: Vec<String>,
+    /// Amis et jams propres à Unisson, par codes, à travers son serveur. Sans eux, l'application ne le contacte pas.
+    pub codes: bool,
 }
 
 pub struct Settings {

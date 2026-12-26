@@ -165,7 +165,8 @@ impl Link {
     async fn keep_alive(&self) {
         let mut wait = FIRST_RETRY;
         loop {
-            let Some(server) = self.settings.get().server.filter(|_| self.auth.logged_in()) else {
+            let values = self.settings.get();
+            let Some(server) = values.server.filter(|_| values.preferences.codes && self.auth.logged_in()) else {
                 return self.set_status(Status::Off);
             };
             self.set_status(Status::Connecting);

@@ -12,6 +12,7 @@ use crate::dialogs::Dialog;
 use crate::format::ago;
 use crate::icons;
 use crate::pages::Route;
+use crate::spotify_people;
 use crate::theme::{ON_MUSIC, PANEL, PEOPLE, QUICK, RAISED, SOFT, TEXT, body, strong, title};
 use crate::thread::ThreadView;
 use crate::widgets::{self, IconButton, Tone, button, menu, menu_item, menu_separator, paint_line};
@@ -90,8 +91,16 @@ impl People {
         let state = Arc::clone(&cx.state);
         let social = &state.social;
         let reachable = matches!(social.status, LinkStatus::Online | LinkStatus::Connecting);
-        if state.session.server.is_none() {
+        if !cx.codes() {
             head(ui, cx, false);
+            ui.ctx().request_repaint_after(Duration::from_secs(20));
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                spotify_people::list(ui, cx);
+            });
+        } else if state.session.server.is_none() {
+            head(ui, cx, false);
+            spotify_people::list(ui, cx);
             missing(ui, cx);
         } else if social.me.is_some() && reachable {
             // Un ami retiré emporte sa conversation.
@@ -104,6 +113,7 @@ impl People {
             }
         } else {
             head(ui, cx, false);
+            spotify_people::list(ui, cx);
             let (title, text) = trouble(social.status);
             message(ui, title, text);
         }
@@ -164,7 +174,7 @@ fn head(ui: &mut Ui, cx: &mut Cx, add: bool) {
     }
 }
 
-fn section(ui: &mut Ui, text: &str) {
+pub fn section(ui: &mut Ui, text: &str) {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 34.0));
     paint_line(ui, pos2(rect.left() + PAD + 4.0, rect.center().y + 4.0), text, strong(13.0), SOFT, rect.width());
 }
@@ -191,7 +201,11 @@ fn friends(ui: &mut Ui, cx: &mut Cx, social: &Social) {
             }
             ui.add_space(8.0);
         }
-        if social.friends.is_empty() {
+        let alone = spotify_people::list(ui, cx);
+        if !social.friends.is_empty() && !alone {
+            section(ui, "Sur Unisson");
+        }
+        if social.friends.is_empty() && alone {
             message(ui, "Personne pour l'instant", "Partage ton code pour voir ce que tes amis écoutent, leur écrire et lancer un jam.");
             ui.vertical_centered(|ui| {
                 if widgets::code(ui, &social.friend_code, "Copier ton code d'ami").clicked() {

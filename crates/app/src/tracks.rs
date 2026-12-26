@@ -9,7 +9,7 @@ use eframe::egui::{
     self, Color32, CursorIcon, DragAndDrop, Id, Key, Modifiers, Popup, Rect, Response, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 use unisson_core::model::{Named, Page, Track};
-use unisson_core::{Command, LinkStatus, Remote, shareable};
+use unisson_core::{Command, LinkStatus, Remote, SpotifyJamStep, shareable};
 use unisson_protocol::JamAction;
 
 use crate::cx::{Cx, Dragged};
@@ -97,8 +97,30 @@ pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -
         );
     }
     let in_jam = cx.state.social.jam.is_some();
-    if menu_item(ui, icons::LIST_PLUS, if in_jam { "Ajouter au jam" } else { "Ajouter à la file" }, false) {
+    let in_spotify_jam = cx.state.spotify_jam.room.is_some();
+    let label = match (in_spotify_jam, in_jam) {
+        (true, _) => "Ajouter au Jam",
+        (false, true) => "Ajouter au jam",
+        (false, false) => "Ajouter à la file",
+    };
+    if menu_item(ui, icons::LIST_PLUS, label, false) {
         cx.send(Command::EnqueueAll(Arc::from(tracks)));
+    }
+    if single && !in_jam && !in_spotify_jam && !first.is_episode() {
+        if menu_item(ui, icons::HEADPHONES, "Lancer un Jam", false) {
+            // Sans la connexion des Jams, la page explique comment l'activer.
+            if cx.state.spotify_jam.step == SpotifyJamStep::Ready {
+                cx.send(Command::CreateSpotifyJamWith(first.clone()));
+            }
+            cx.go(Route::Jam);
+        }
+        if cx.state.social.status == LinkStatus::Online
+            && shareable(first).is_some()
+            && menu_item(ui, icons::HEADPHONES, "Lancer un jam par code", false)
+        {
+            cx.send(Command::CreateJamWith(first.clone()));
+            cx.go(Route::Jam);
+        }
     }
     if menu_item(ui, icons::PLUS, "Ajouter à une playlist", false) {
         let dialog = Dialog::pick_playlist(cx, Arc::from(tracks));

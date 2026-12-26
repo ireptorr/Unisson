@@ -101,6 +101,7 @@ impl World {
     pub fn person(&self, name: &str) -> Person {
         let person = self.stranger(name);
         person.core.send(Command::SetClientId("0123456789abcdef0123456789abcdef".into()));
+        person.core.send(Command::Prefer(unisson_core::Preferences { codes: true, ..Default::default() }));
         person.core.send(Command::SetServer(self.server.clone()));
         person.core.send(Command::Login);
         self.approve(&person);

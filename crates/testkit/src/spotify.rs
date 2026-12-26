@@ -227,6 +227,7 @@ impl Spotify {
             .route("/api/get", on_get(lyrics))
             .route("/image/{number}", on_get(image))
             .route("/social-connect/v2/sessions/{*path}", axum::routing::any(jam))
+            .route("/presence-view/v1/buddylist", on_get(buddies))
             .route("/v1/{*path}", axum::routing::any(api))
             .with_state(Arc::clone(&shared));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -271,6 +272,9 @@ async fn jam(State(shared): State<Arc<Shared>>, method: Method, Path(path): Path
                 members.push(name.to_owned());
             }
         }
+        (Method::POST, path) if path.starts_with("jam-1/commands/from/") => {
+            return Json(json!({ "status": "RECOVERED" })).into_response();
+        }
         (Method::POST, "jam-1/leave") => {
             members.retain(|member| member != name);
             return StatusCode::OK.into_response();
@@ -287,6 +291,19 @@ async fn jam(State(shared): State<Arc<Shared>>, method: Method, Path(path): Path
         "is_session_owner": members[0] == name, "session_members": people, "maxMemberCount": 32,
     }))
     .into_response()
+}
+
+/// Les gens suivis dans l'application de Spotify.
+async fn buddies() -> Json<Value> {
+    let friend = |name: &str, number: usize, minutes: u64| {
+        let now = u64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+        json!({
+            "timestamp": now - minutes * 60_000,
+            "user": { "uri": format!("spotify:user:{name}"), "name": name },
+            "track": { "uri": uri(number), "name": NAMES[number], "artist": { "uri": "spotify:artist:x", "name": ARTISTS[number] } },
+        })
+    };
+    Json(json!({ "friends": [friend("Zoé", 3, 95), friend("Malik", 5, 2)] }))
 }
 
 async fn token(body: String) -> Json<Value> {
