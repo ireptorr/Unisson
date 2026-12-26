@@ -28,15 +28,23 @@ jobs:
   windows:
     runs-on: ubuntu-latest
     env:
-      # Publics tous les deux : chaque exemplaire de l'application les contient.
-      UNISSON_CLIENT_ID: CLIENT_ID
+      UNISSON_CLIENT_ID: ${{ secrets.UNISSON_CLIENT_ID }}
       UNISSON_SERVER: https://unisson.rightful-price.workers.dev
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu && rustup default stable
       - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gcc-mingw-w64-x86-64
       - uses: Swatinem/rust-cache@v2
-      - run: packaging/windows.sh
+      - run: |
+          if [ -z "$UNISSON_CLIENT_ID" ]; then
+            if [ "$GITHUB_EVENT_NAME" = push ]; then
+              echo "::error::Le secret UNISSON_CLIENT_ID manque : cette version ne saurait pas se connecter."
+              exit 1
+            fi
+            # Une modification proposée depuis une copie du dépôt n'a pas accès au secret : elle compile sans.
+            export UNISSON_CLIENT_ID=absent
+          fi
+          packaging/windows.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Unisson-windows

@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(target("https://open.spotify.com/intl-fr/album/4aawy?si=x"), page(Route::Album("4aawy".into())));
         assert_eq!(target("spotify:playlist:37i9d"), page(Route::Playlist("37i9d".into())));
         assert_eq!(target(" https://open.spotify.com/track/7ouMY "), Some(Target::Track("7ouMY".into())));
-        for other in ["daft punk", "https://exemple.fr/track/a", "spotify:track:../me", "https://open.spotify.com/user/abel"] {
+        for other in ["daft punk", "https://exemple.fr/track/a", "spotify:track:../me", "https://open.spotify.com/user/lea"] {
             assert_eq!(target(other), None, "{other}");
         }
     }

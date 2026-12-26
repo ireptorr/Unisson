@@ -5687,7 +5687,7 @@ dependencies = [
 
 [[package]]
 name = "testkit"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "axum",
  "futures-util",
@@ -6199,7 +6199,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "unisson"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6219,7 +6219,7 @@ dependencies = [
 
 [[package]]
 name = "unisson-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -6247,7 +6247,7 @@ dependencies = [
 
 [[package]]
 name = "unisson-protocol"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -6255,7 +6255,7 @@ dependencies = [
 
 [[package]]
 name = "unisson-server"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -6272,7 +6272,7 @@ dependencies = [
 
 [[package]]
 name = "unisson-social"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -6289,7 +6289,7 @@ dependencies = [
 
 [[package]]
 name = "unisson-windows"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "raw-window-handle",
  "windows 0.62.2",
@@ -6298,7 +6298,7 @@ dependencies = [
 
 [[package]]
 name = "unisson-worker"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "futures-util",
  "serde_json",
