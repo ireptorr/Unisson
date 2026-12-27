@@ -49,10 +49,10 @@ fn is_token(text: &str) -> bool {
     (8..=128).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-/// Le code contenu dans un texte, écrit en clair ou encodé dans une autre adresse.
-fn find(text: &str) -> Option<String> {
+/// Le code qui suit une de ces marques dans un texte, écrit en clair ou encodé dans une autre adresse.
+fn find(text: &str, marks: &[&str]) -> Option<String> {
     let text = text.replace("%2F", "/").replace("%2f", "/").replace("%3A", ":").replace("%3a", ":");
-    MARKS.iter().find_map(|mark| {
+    marks.iter().find_map(|mark| {
         text.split(mark).skip(1).find_map(|rest| {
             let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).unwrap_or(rest.len());
             is_token(&rest[..end]).then(|| rest[..end].to_owned())
@@ -64,10 +64,15 @@ fn followable(url: &Url) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(|host| HOSTS.contains(&host))
 }
 
-/// Trouve le code d'une invitation, en suivant un lien court s'il le faut.
+/// Trouve le code d'une invitation à un Jam.
 pub async fn token(http: &reqwest::Client, text: &str) -> Result<Option<String>> {
+    code(http, text, &MARKS).await
+}
+
+/// Trouve le code d'une invitation, en suivant un lien court s'il le faut.
+pub async fn code(http: &reqwest::Client, text: &str, marks: &[&str]) -> Result<Option<String>> {
     let text = text.trim();
-    if let Some(token) = find(text) {
+    if let Some(token) = find(text, marks) {
         return Ok(Some(token));
     }
     if is_token(text) {
@@ -78,8 +83,8 @@ pub async fn token(http: &reqwest::Client, text: &str) -> Result<Option<String>>
     for _ in 0..HOPS {
         let response = http.get(url.clone()).send().await?;
         let next = response.headers().get(reqwest::header::LOCATION).and_then(|next| next.to_str().ok()).map(str::to_owned);
-        let Some(next) = next else { return Ok(find(&response.text().await?)) };
-        if let Some(token) = find(&next) {
+        let Some(next) = next else { return Ok(find(&response.text().await?, marks)) };
+        if let Some(token) = find(&next, marks) {
             return Ok(Some(token));
         }
         match url.join(&next) {
@@ -103,10 +108,10 @@ mod tests {
             r#"<img src="https://shareables.scdn.co/publish/socialsession/4kVnUBuGwLd2ODB9"><a href="https://open.spotify.com/socialsession/4kVnUBuGwLd2ODB9?ssp=1">"#,
             "Rejoins mon Jam ! https://open.spotify.com/socialsession/4kVnUBuGwLd2ODB9",
         ] {
-            assert_eq!(find(text).as_deref(), Some("4kVnUBuGwLd2ODB9"), "{text}");
+            assert_eq!(find(text, &MARKS).as_deref(), Some("4kVnUBuGwLd2ODB9"), "{text}");
         }
-        assert_eq!(find("https://open.spotify.com/track/4kVnUBuGwLd2ODB9"), None);
-        assert_eq!(find("socialsession/../../v1/me"), None);
+        assert_eq!(find("https://open.spotify.com/track/4kVnUBuGwLd2ODB9", &MARKS), None);
+        assert_eq!(find("socialsession/../../v1/me", &MARKS), None);
     }
 
     #[test]

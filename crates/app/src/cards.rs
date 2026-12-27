@@ -141,7 +141,7 @@ pub fn picture(ui: &Ui, cx: &mut Cx, rect: Rect, card: &Card, size: Size, radius
     }
 }
 
-fn card(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, card: &Card) {
+fn card(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, card: &Card, route: fn(&Card) -> Route) {
     let side = rect.width() - 2.0 * PAD;
     let art = Rect::from_min_size(rect.min + vec2(PAD, PAD), vec2(side, side));
     let open = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -171,18 +171,23 @@ fn card(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, card: &Card) {
     if play.inner.clicked() {
         if playing { cx.send(Command::Toggle) } else { play_card(cx, card) }
     } else if open.clicked() {
-        cx.go(card_route(card));
+        cx.go(route(card));
     }
     menu(Popup::context_menu(&open), |ui| card_menu(ui, cx, card));
 }
 
 /// Grille de cartes. `one_row` : une seule rangée, qui défile de côté quand elle déborde.
 pub fn cards(ui: &mut Ui, cx: &mut Cx, salt: &str, list: &[Card], one_row: bool) {
+    cards_to(ui, cx, salt, list, one_row, card_route);
+}
+
+/// La même grille, dont les cartes ouvrent une autre page que d'habitude.
+pub fn cards_to(ui: &mut Ui, cx: &mut Cx, salt: &str, list: &[Card], one_row: bool, route: fn(&Card) -> Route) {
     let id = ui.scope_id().with(salt);
     let (columns, width) = columns(ui.available_width());
     let height = width + CARD_TEXT;
     let mut draw = |ui: &mut Ui, index: usize, left: f32, top: f32| {
-        card(ui, cx, Rect::from_min_size(pos2(left, top), vec2(width, height)), id.with(index), &list[index]);
+        card(ui, cx, Rect::from_min_size(pos2(left, top), vec2(width, height)), id.with(index), &list[index], route);
     };
     if one_row {
         return carousel(ui, id, list.len(), columns, vec2(width, height), draw);
@@ -193,6 +198,14 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, salt: &str, list: &[Card], one_row: bool)
             draw(ui, index, rect.left() - PAD + width * (index - line * columns) as f32, rect.top());
         }
     });
+}
+
+/// Rangée de cartes d'un autre genre, de la même taille et avec le même glissement. `draw` reçoit la place de chacune.
+pub fn rail(ui: &mut Ui, salt: &str, count: usize, text: f32, mut draw: impl FnMut(&mut Ui, usize, Rect)) {
+    let (columns, width) = columns(ui.available_width());
+    let cell = vec2(width, width + text);
+    let id = ui.scope_id().with(salt);
+    carousel(ui, id, count, columns, cell, |ui, index, left, top| draw(ui, index, Rect::from_min_size(pos2(left, top), cell).shrink(PAD)));
 }
 
 /// Nombre de cartes de front, et leur largeur. Les pochettes s'alignent sur les titres, l'air autour déborde.

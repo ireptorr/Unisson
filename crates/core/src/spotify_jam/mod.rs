@@ -30,6 +30,7 @@ use crate::texts::Failure;
 pub use chats::{Chat, ChatAsk, ChatBody, ChatMessage, ChatTarget, Chats, OpenChat, Request, preview as chat_preview};
 pub use door::{Door, Operation};
 pub use friends::{Friends, SpotifyFriend, SpotifyProfile};
+pub use link::code as invitation_code;
 
 /// Assez pour voir arriver quelqu'un, sans harceler Spotify.
 const REFRESH: Duration = Duration::from_secs(12);

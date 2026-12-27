@@ -39,7 +39,7 @@ const SECTIONS: [(&str, &str); 5] = [
     ("0JQ5DAnM3wGh0gz1MXnu3P", "Podcasts à découvrir"),
 ];
 /// Le DJ parlant de Spotify ne se lit pas comme une playlist.
-const TALKING_DJ: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
+pub(crate) const TALKING_DJ: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
 
 const SHORT: Duration = Duration::from_secs(15 * 60);
 const LONG: Duration = Duration::from_secs(12 * 60 * 60);
@@ -176,7 +176,24 @@ impl Discover {
         self.artists.clear();
     }
 
-    fn inside(&self) -> bool {
+    /// Une page de l'application de Spotify, si l'utilisateur en a permis la lecture.
+    pub(crate) async fn page(&self, operation: Operation, variables: Value) -> Result<Value> {
+        self.door()?.page(operation, variables).await
+    }
+
+    pub(crate) fn door(&self) -> Result<Door> {
+        if self.inside() { Ok(self.door.clone()) } else { Err(Error::LoggedOut) }
+    }
+
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub(crate) fn api(&self) -> &Api {
+        &self.api
+    }
+
+    pub(crate) fn inside(&self) -> bool {
         self.inside.load(Ordering::Relaxed)
     }
 
@@ -574,16 +591,16 @@ impl Discover {
 
 // --- Lecture des réponses ----------------------------------------------------
 
-fn list(value: Option<&Value>) -> impl Iterator<Item = &Value> {
+pub(crate) fn list(value: Option<&Value>) -> impl Iterator<Item = &Value> {
     value.and_then(Value::as_array).into_iter().flatten()
 }
 
 /// Spotify écrit ses grands nombres comme du texte.
-fn number(value: &Value) -> Option<u64> {
+pub(crate) fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
-fn largest(sources: &Value) -> Option<String> {
+pub(crate) fn largest(sources: &Value) -> Option<String> {
     let width = |source: &Value| source.get("width").or_else(|| source.get("maxWidth")).and_then(number).unwrap_or(0);
     let best = list(Some(sources)).max_by_key(|source| width(source))?;
     image_url(best)
@@ -594,7 +611,7 @@ fn image_url(source: &Value) -> Option<String> {
 }
 
 /// Une image d'environ 300 points, sinon la première.
-fn image(sources: Option<&Value>) -> Option<String> {
+pub(crate) fn image(sources: Option<&Value>) -> Option<String> {
     let width = |source: &&Value| source.get("width").and_then(number).unwrap_or(0);
     let fitting = list(sources).filter(|source| width(source) >= 300).min_by_key(width);
     image_url(fitting.or_else(|| list(sources).next())?)

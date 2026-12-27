@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use eframe::egui::{Direction, Frame, Label, Margin, Popup, Rect, RichText, Shape, Ui, pos2, vec2};
 use unisson_core::model::{Album as AlbumData, Card, Group, Kind, Named, Page, Playlist as PlaylistData, Track};
-use unisson_core::{ArtistMore, Command, Remote, SpotifyJamStep};
+use unisson_core::{ArtistMore, Command, Concert, Remote, SpotifyJamStep};
 
 use super::Chunks;
 use crate::cards::{LIKED, action_row, big_name, card_menu, cards, page_head};
@@ -56,7 +56,7 @@ impl Saved {
 }
 
 /// Lire, puis lire dans le désordre. Le premier met en pause ce qu'il a lancé.
-fn play_buttons(ui: &mut Ui, cx: &Cx, tracks: &[Track], uri: Option<&str>) {
+pub fn play_buttons(ui: &mut Ui, cx: &Cx, tracks: &[Track], uri: Option<&str>) {
     let player = &cx.state.player;
     let here = uri.is_some() && player.context.as_deref() == uri && player.track.is_some();
     let label = match (here, player.paused) {
@@ -524,11 +524,13 @@ pub struct Artist {
     whole_story: bool,
     group: usize,
     discography: [Chunks<Card>; 4],
+    concerts: Remote<Vec<Concert>>,
+    all_concerts: bool,
 }
 
 impl Artist {
     pub fn new(cx: &Cx, id: &str) -> Self {
-        let (wanted, more) = (id.to_owned(), id.to_owned());
+        let (wanted, more, live) = (id.to_owned(), id.to_owned(), id.to_owned());
         Self {
             id: id.to_owned(),
             data: cx.core.fetch(|api| async move { api.artist(&wanted).await }),
@@ -539,11 +541,13 @@ impl Artist {
             whole_story: false,
             group: 0,
             discography: std::array::from_fn(|_| Chunks::default()),
+            concerts: cx.core.discover(|discover| async move { discover.artist_concerts(&live).await }),
+            all_concerts: false,
         }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let Self { id, data, saved, more, popular, all_popular, whole_story, group, discography } = self;
+        let Self { id, data, saved, more, popular, all_popular, whole_story, group, discography, concerts, all_concerts } = self;
         let more = more.get().and_then(Result::ok);
         let retry = loaded(ui, data, |ui, card| {
             debug_assert_eq!(card.kind, Kind::Artist);
@@ -573,6 +577,10 @@ impl Artist {
                     cards(ui, cx, label, &list.items, false);
                     list.more(ui, load);
                 }
+            }
+            // Un supplément : un artiste sans date, ou un refus, ne montre rien.
+            if let Some(Ok(dates)) = concerts.get() {
+                super::concerts::tour(ui, cx, &dates, all_concerts);
             }
             if let Some(more) = &more {
                 if !more.related.is_empty() {

@@ -5713,11 +5713,13 @@ name = "testkit"
 version = "0.5.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "image",
  "prost",
  "serde_json",
  "sha2 0.10.9",
+ "time",
  "tokio",
  "tokio-tungstenite 0.28.0",
  "unisson-core",

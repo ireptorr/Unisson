@@ -49,9 +49,10 @@ pub fn date_of(at: u64) -> Option<NaiveDate> {
     local(at).map(|time| time.date_naive())
 }
 
+const MONTHS: [&str; 12] =
+    ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+
 pub fn day(date: NaiveDate, today: NaiveDate) -> String {
-    const MONTHS: [&str; 12] =
-        ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
     match (today - date).num_days() {
         0 => return "Aujourd'hui".to_owned(),
         1 => return "Hier".to_owned(),
@@ -66,6 +67,34 @@ pub fn day(date: NaiveDate, today: NaiveDate) -> String {
 pub fn iso_date(text: &str) -> String {
     let date = text.get(..10).and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
     date.map_or_else(|| text.get(..4).unwrap_or_default().to_owned(), |date| day(date, today()))
+}
+
+/// Jour d'un rendez-vous à venir, « 2026-08-31T19:30 ».
+pub fn event_day(text: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(text.get(..10)?, "%Y-%m-%d").ok()
+}
+
+/// « Vendredi 5 février », avec l'année quand le jour est loin.
+pub fn event_date(date: NaiveDate, today: NaiveDate) -> String {
+    const DAYS: [&str; 7] = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
+    match (date - today).num_days() {
+        0 => return "Aujourd'hui".to_owned(),
+        1 => return "Demain".to_owned(),
+        _ => {}
+    }
+    let number = if date.day() == 1 { "1er".to_owned() } else { date.day().to_string() };
+    let year = if (date - today).num_days() < 300 { String::new() } else { format!(" {}", date.year()) };
+    format!("{} {number} {}{year}", DAYS[date.weekday().num_days_from_monday() as usize], MONTHS[date.month0() as usize])
+}
+
+/// Heure d'un rendez-vous, vide si elle n'est pas connue.
+pub fn event_time(text: &str) -> &str {
+    text.get(11..16).filter(|time| *time != "00:00").unwrap_or_default()
+}
+
+/// « févr. », pour une petite case de calendrier.
+pub fn short_month(date: NaiveDate) -> &'static str {
+    ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."][date.month0() as usize]
 }
 
 /// Durée en toutes lettres, pour un album ou un épisode.
@@ -98,6 +127,9 @@ mod tests {
         assert_eq!(day(date(2026, 1, 1), today), "1er janvier");
         assert_eq!(day(date(2025, 8, 14), today), "14 août 2025");
         assert_eq!((iso_date("1999"), iso_date("2001-05-04T10:00:00Z")), ("1999".into(), "4 mai 2001".into()));
+        assert_eq!(event_date(date(2026, 3, 3), today), "Demain");
+        assert_eq!(event_date(date(2027, 1, 1), today), "Vendredi 1er janvier 2027");
+        assert_eq!((event_time("2026-08-31T19:30"), event_time("2026-08-31")), ("19:30", ""));
         assert_eq!(long_duration(Duration::from_secs(3725)), "1 h 03 min");
         assert_eq!((count(1, "titre"), count(3, "titre")), ("1 titre".into(), "3 titres".into()));
     }

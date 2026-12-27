@@ -6,6 +6,7 @@ use eframe::egui::{
 use unisson_core::model::{Card, Track};
 use unisson_core::{ArtistMore, Command, Credit, Line, Planned, Remote};
 
+use crate::canvas::Canvas;
 use crate::cards::card_route;
 use crate::cx::{Ask, Cx};
 use crate::dialogs::Dialog;
@@ -82,7 +83,7 @@ pub fn next_up(cx: &Cx) -> Option<Track> {
 /// D'où vient la musique : une station, une playlist, un album…
 fn source(cx: &Cx) -> Option<(String, Option<Route>)> {
     if let Some(station) = &cx.state.station {
-        return Some((station.clone(), None));
+        return Some((station.clone(), cx.state.dj.is_some().then_some(Route::Dj)));
     }
     let uri = cx.state.player.context.as_ref()?;
     let card = cx.shelf.find(uri);
@@ -184,7 +185,16 @@ impl Queue {
             self.shown = None;
         }
         if !auto.is_empty() {
-            label(ui, if cx.state.station.is_some() { "La suite de la radio" } else { "Lecture automatique" });
+            label(
+                ui,
+                if cx.state.dj.is_some() {
+                    "La suite du DJ"
+                } else if cx.state.station.is_some() {
+                    "La suite de la radio"
+                } else {
+                    "Lecture automatique"
+                },
+            );
             planned(ui, cx, "auto", &auto);
         }
         if nothing && self.shown.as_ref().is_some_and(|shown| matches!(shown.get(), Some(Ok(_)))) {
@@ -330,6 +340,7 @@ struct Around {
 
 #[derive(Default)]
 struct Playing {
+    canvas: Canvas,
     tint: Tint,
     around: Option<Around>,
 }
@@ -348,11 +359,16 @@ impl Playing {
         };
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let width = ui.available_width() - 2.0 * PAD;
-            let (id, rect) = ui.allocate_space(vec2(ui.available_width(), width));
-            let art = Rect::from_center_size(rect.center(), vec2(width, width));
+            let moving = self.canvas.ready(cx);
+            let height = if moving { (width * 16.0 / 9.0).min(area.height() * 0.68).max(width) } else { width };
+            let (id, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+            let art = Rect::from_center_size(rect.center(), vec2(width, height));
             let shadow = eframe::egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: eframe::egui::Color32::from_black_alpha(110) };
             ui.painter().add(shadow.as_shape(art, 12));
             widgets::cover(ui, cx, art, track.image.as_deref(), Size::Large, 12.0);
+            if moving {
+                self.canvas.paint(ui, cx, art, 12.0);
+            }
             transport::crew(ui, cx, art);
             ui.add_space(if cx.state.social.jam.is_some() { 26.0 } else { 14.0 });
 

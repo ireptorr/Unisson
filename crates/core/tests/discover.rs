@@ -4,9 +4,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use testkit::{Person, World, uri};
+use testkit::{BLEND_LINK, Person, World, uri};
 use unisson_core::model::Track;
-use unisson_core::{Command, Preferences, Quality, RadioSeed, Remote, Sound, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
+use unisson_core::{
+    BlendStep, Command, ConcertFilter, Preferences, Quality, RadioSeed, Remote, Sound, SpotifyJamAsk as Ask, SpotifyJamStep as Step,
+};
 
 #[track_caller]
 fn ready<T>(remote: &Remote<T>) -> Arc<T> {
@@ -186,4 +188,108 @@ fn decouvre_avec_ou_sans_la_connexion_des_jams() {
     lea.core.send(Command::Prefer(Preferences { discover: false, ..Preferences::default() }));
     lea.wait("fermé", |state| state.spotify_jam.step == Step::Off && !state.session.preferences.discover);
     assert!(ready(&lea.core.discover(|discover| async move { discover.trends().await })).is_empty());
+}
+
+/// Avec la connexion des Jams, que tout ce qui suit demande.
+fn inside(world: &World, name: &str) -> Person {
+    let person = world.stranger(name);
+    world.log_in(&person);
+    person.core.send(Command::AllowSpotifyJams(true));
+    person.core.send(Command::SpotifyJam(Ask::Login));
+    world.approve_jams(&person);
+    person.wait("connexion des Jams", |state| state.spotify_jam.step == Step::Ready);
+    person
+}
+
+#[test]
+fn trouve_les_concerts_et_leurs_billets() {
+    let world = World::new();
+    let lea = inside(&world, "lea");
+    let spot = ready(&lea.core.discover(|discover| async move { discover.concert_place(None).await }));
+    assert_eq!((spot.place.as_ref().unwrap().name.as_str(), spot.genres.len()), ("Paris", 12));
+    let filter = ConcertFilter { place: spot.place.clone(), radius: 100, ..ConcertFilter::default() };
+    let (first, again) = (filter.clone(), filter.clone());
+    let page = ready(&lea.core.discover(|discover| async move { discover.concerts(first, None).await }));
+    assert_eq!((page.groups.len(), page.all.len()), (2, 14));
+    let next = page.next.clone();
+    let rest = ready(&lea.core.discover(|discover| async move { discover.concerts(again, next).await }));
+    assert_eq!((rest.all.len(), rest.next.is_none()), (14, true));
+    assert_eq!(*ready(&lea.core.discover(|discover| async move { discover.count_concerts(filter).await })), 28);
+    let concert = ready(&lea.core.discover(|discover| async move { discover.concert("c1").await }));
+    assert_eq!((concert.offers.len(), concert.offers[1].sold_out, concert.related.len()), (2, true, 6));
+    // Une ville retenue par son seul nom retrouve ses coordonnées.
+    let places = ready(&lea.core.discover(|discover| async move { discover.find_places("Lyon").await }));
+    let chosen = unisson_core::Place { geohash: String::new(), ..places[0].clone() };
+    let spot = ready(&lea.core.discover(|discover| async move { discover.concert_place(Some(chosen)).await }));
+    assert_eq!(spot.place, Some(places[0].clone()));
+}
+
+#[test]
+fn ne_cree_ni_ne_rejoint_un_blend_sans_qu_on_le_demande() {
+    let world = World::new();
+    let lea = inside(&world, "lea");
+    let written =
+        || world.spotify.calls().into_iter().filter(|call| call.contains(" blend/") && !call.contains(" GET ")).collect::<Vec<_>>();
+    assert_eq!(ready(&lea.core.discover(|discover| async move { discover.blends().await })).len(), 1);
+    let text = format!("Viens ! {BLEND_LINK}");
+    let invite = ready(&lea.core.discover(|discover| async move { discover.blend_invite(&text).await }));
+    assert_eq!((invite.step, invite.people[0].name.as_str()), (BlendStep::Open, "Tom"));
+    assert!(written().is_empty(), "voir une invitation ne change rien");
+
+    let id = invite.id.clone();
+    let joined = ready(&lea.core.discover(|discover| async move { discover.join_blend(&id).await })).to_string();
+    assert_eq!(written(), ["lea PUT blend/v2/join/invitationdetom"]);
+    let page = ready(&lea.core.discover(|discover| async move { discover.blend(&joined).await }));
+    assert_eq!((page.people.len(), page.stories.len(), page.tracks.len()), (2, 3, 30));
+    let link = ready(&lea.core.discover(|discover| async move { discover.create_blend().await }));
+    assert!(link.starts_with("https://open.spotify.com/blend/taste-match/"));
+}
+
+#[test]
+fn le_dj_presente_ses_titres_et_change_d_avis() {
+    let world = World::new();
+    let lea = inside(&world, "lea");
+    lea.core.send(Command::Dj);
+    hears(&lea, 5);
+    let state = lea.wait("thème", |state| state.dj.as_ref().is_some_and(|dj| dj.theme == "Pour rouler la nuit" && !dj.looking));
+    assert_eq!(state.dj.as_ref().unwrap().words, "Salut Léa, content de te revoir. On continue avec Tempête Calme.");
+    let said = |what: &str, wanted: &[&str]| {
+        lea.wait(what, |_| lea.player.voices().iter().map(|voice| voice.rsplit('/').next().unwrap()).eq(wanted.iter().copied()));
+    };
+    said("bonjour", &["bonjour.mp3", "suite.mp3"]);
+
+    // « Laisser le DJ choisir autre chose » passe à la série suivante.
+    lea.core.send(Command::Dj);
+    hears(&lea, 10);
+    said("changement", &["bonjour.mp3", "suite.mp3", "autre.mp3"]);
+
+    // Au dernier titre, la série d'après s'enchaîne toute seule.
+    for number in 11..15 {
+        lea.core.send(Command::Next);
+        hears(&lea, number);
+        lea.wait("arrivé", |state| state.player.is_current(&uri(number)));
+    }
+    lea.core.send(Command::Next);
+    hears(&lea, 15);
+    lea.wait("thème suivant", |state| state.dj.as_ref().is_some_and(|dj| dj.theme == "Doux et lointain") && state.plan.len() == 4);
+    said("suite", &["bonjour.mp3", "suite.mp3", "autre.mp3", "suite.mp3"]);
+
+    // Sans sa voix, il choisit encore. Lancer autre chose le renvoie.
+    lea.core.send(Command::Prefer(Preferences { dj_voice: false, ..Preferences::default() }));
+    lea.core.send(Command::Dj);
+    hears(&lea, 20);
+    lea.wait("thème muet", |state| state.dj.as_ref().is_some_and(|dj| dj.theme == "Pour rouler la nuit"));
+    assert_eq!(lea.player.voices().len(), 4);
+    lea.core.send(Command::Play { tracks: liked(&lea)[2..4].into(), start: 0, context: None });
+    lea.wait("DJ parti", |state| state.dj.is_none() && state.plan.is_empty());
+}
+
+#[test]
+fn montre_la_video_d_un_titre_qui_en_a_une() {
+    let world = World::new();
+    let lea = inside(&world, "lea");
+    lea.core.send(Command::Canvas(uri(3)));
+    lea.core.send(Command::Canvas(uri(4)));
+    let state = lea.wait("vidéo", |state| state.canvas.as_ref().is_some_and(|canvas| canvas.uri == uri(4) && canvas.frames.len() == 2));
+    assert!(state.canvas.as_ref().unwrap().frames[0].starts_with(&[0xff, 0xd8]));
 }

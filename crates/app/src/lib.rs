@@ -6,6 +6,7 @@
 
 mod app;
 mod bar;
+mod canvas;
 mod cards;
 mod cover;
 mod cx;

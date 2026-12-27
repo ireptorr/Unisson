@@ -9,6 +9,7 @@ use unisson_protocol::{ClientMessage, Profile};
 
 use crate::cover::CoverPicker;
 use crate::cx::Cx;
+use crate::pages::PlaceSearch;
 use crate::palette::Palette;
 use crate::pictures::Size;
 use crate::theme::{LINE, RAISED, SOFT, TEXT, body, strong, title};
@@ -40,6 +41,8 @@ pub enum Dialog {
     Palette(Palette),
     EditPlaylist(Box<Editing>),
     Shortcuts,
+    /// Ville où chercher des concerts.
+    ConcertPlace(PlaceSearch),
     PickFriend(Purpose),
     /// À qui envoyer un titre, dans la messagerie de Spotify.
     SendOnSpotify(Track),
@@ -134,6 +137,7 @@ impl Dialog {
             Self::Credits(..) => "Crédits",
             Self::Palette(_) => "Aller à",
             Self::EditPlaylist(_) => "Modifier la playlist",
+            Self::ConcertPlace(_) => "Où cherches-tu des concerts ?",
             Self::Shortcuts => "Raccourcis clavier",
             Self::SendOnSpotify(_) => "Envoyer sur Spotify",
             Self::PickFriend(Purpose::Share(_)) => "Envoyer à un ami",
@@ -172,6 +176,7 @@ impl Dialog {
                 }
                 sent
             }
+            Self::ConcertPlace(search) => search.ui(ui, cx),
             Self::NewPlaylist(name) => {
                 let mut done = false;
                 widgets::bar(ui, |ui| {

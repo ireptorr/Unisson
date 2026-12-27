@@ -50,6 +50,8 @@ impl Playing {
 struct Shared {
     /// Derniers réglages du son reçus.
     tuning: Mutex<Value>,
+    /// Voix du DJ demandées, dans l'ordre.
+    voices: Mutex<Vec<String>>,
     playing: Mutex<Option<Playing>>,
     page: Mutex<Option<mpsc::UnboundedSender<Value>>>,
 }
@@ -136,6 +138,10 @@ impl FakePlayer {
         self.0.tuning.lock().unwrap().clone()
     }
 
+    pub fn voices(&self) -> Vec<String> {
+        self.0.voices.lock().unwrap().clone()
+    }
+
     /// Le traitement du son n'a pas pu se brancher.
     pub fn sound_failure(&self) {
         self.0.tell(json!({ "event": "sound_failed", "reason": "silence" }));
@@ -173,6 +179,14 @@ async fn converse(shared: &Shared, origin: &str, address: &str) {
                     "previous" => shared.step(-1),
                     "volume" => {}
                     "sound" => *shared.tuning.lock().unwrap() = order["tuning"].clone(),
+                    "say" => {
+                        let voices = order["voices"].as_array().unwrap().iter().map(|voice| voice.as_str().unwrap().to_owned());
+                        shared.voices.lock().unwrap().extend(voices);
+                    }
+                    // La vraie page décode la vidéo : ici, deux images toutes faites.
+                    "canvas" => shared.tell(json!({
+                        "event": "frames", "uri": order["uri"], "step": 60, "frames": [crate::spotify::frame(0), crate::spotify::frame(1)],
+                    })),
                     "reset" => {
                         *shared.playing.lock().unwrap() = None;
                         return;
