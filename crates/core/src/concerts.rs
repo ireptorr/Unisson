@@ -26,6 +26,9 @@ const ARTIST: Operation = Operation { name: "ArtistConcerts", hash: "ef53c43b865
 const CONCERT: Operation = Operation { name: "concert", hash: "21afefc1c7f9e38cbf7c60d03f5c8b6e602b7a91e04f2c2e0aa7d1743052768e" };
 
 const CONCERT_URI: &str = "spotify:concert:";
+const SAVE: Operation = Operation { name: "addConcertToLibrary", hash: "c4670bb9503f201cff5a61ee426a0aa93cac0eaa1c1b9b8c66d53e058f270f7c" };
+const FORGET: Operation =
+    Operation { name: "removeConcertFromLibrary", hash: "2b6a3dc45db6b423eb36c628ccb26768f2c03e75ae274e09a1701336d46dd21d" };
 /// Portraits cherchés un par un pour l'affiche d'un concert.
 const PORTRAITS: usize = 6;
 
@@ -118,6 +121,8 @@ pub struct ConcertPage {
     pub artists: Vec<Card>,
     pub genres: Vec<String>,
     pub related: Vec<Concert>,
+    /// Marqué « Ça m'intéresse » par ce compte.
+    pub saved: bool,
 }
 
 impl Discover {
@@ -190,6 +195,12 @@ impl Discover {
             found.concert.image = found.artists.iter().find_map(|artist| artist.image.clone());
         }
         Ok(found)
+    }
+
+    /// Marque ce concert « Ça m'intéresse », ou retire la marque. Rend ce qui est vrai ensuite.
+    pub async fn mark_concert(&self, id: &str, saved: bool) -> Result<bool> {
+        let page = self.page(if saved { SAVE } else { FORGET }, json!({ "concertUri": format!("{CONCERT_URI}{id}") })).await?;
+        page.get("data").filter(|data| !data.is_null()).map(|_| saved).ok_or(Error::Unexpected(200))
     }
 }
 
@@ -351,6 +362,7 @@ fn concert_page(data: &Value) -> Option<ConcertPage> {
         offers: list(data.pointer("/offers/items")).filter_map(offer).collect(),
         genres: list(data.pointer("/concepts/items")).map(|item| text(item, "/data/name")).filter(|name| !name.is_empty()).collect(),
         related: gather(data.pointer("/relatedConcerts/items")),
+        saved: data.get("saved").and_then(Value::as_bool).unwrap_or(false),
         artists,
         concert: shown,
     })

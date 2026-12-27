@@ -217,6 +217,10 @@ fn trouve_les_concerts_et_leurs_billets() {
     assert_eq!(*ready(&lea.core.discover(|discover| async move { discover.count_concerts(filter).await })), 28);
     let concert = ready(&lea.core.discover(|discover| async move { discover.concert("c1").await }));
     assert_eq!((concert.offers.len(), concert.offers[1].sold_out, concert.related.len()), (2, true, 6));
+    for wanted in [true, false] {
+        assert_eq!(*ready(&lea.core.discover(move |discover| async move { discover.mark_concert("c1", wanted).await })), wanted);
+        assert_eq!(ready(&lea.core.discover(|discover| async move { discover.concert("c1").await })).saved, wanted);
+    }
     // Une ville retenue par son seul nom retrouve ses coordonnées.
     let places = ready(&lea.core.discover(|discover| async move { discover.find_places("Lyon").await }));
     let chosen = unisson_core::Place { geohash: String::new(), ..places[0].clone() };
@@ -243,6 +247,16 @@ fn ne_cree_ni_ne_rejoint_un_blend_sans_qu_on_le_demande() {
     assert_eq!((page.people.len(), page.stories.len(), page.tracks.len()), (2, 3, 30));
     let link = ready(&lea.core.discover(|discover| async move { discover.create_blend().await }));
     assert!(link.starts_with("https://open.spotify.com/blend/taste-match/"));
+
+    let list = lea.core.discover(|discover| async move { discover.blends().await });
+    let id = ready(&list)[0].id.clone();
+    let wanted = id.clone();
+    ready(&lea.core.discover(|discover| async move { discover.rename_blend(&wanted, " Nous deux ").await }));
+    let wanted = id.clone();
+    let page = ready(&lea.core.discover(|discover| async move { discover.blend(&wanted).await }));
+    assert_eq!((page.title.as_str(), page.rights.rename, page.rights.leave), ("Nous deux", true, true));
+    ready(&lea.core.discover(|discover| async move { discover.leave_blend(&id).await }));
+    assert_eq!(ready(&lea.core.discover(|discover| async move { discover.blends().await })).len(), 1);
 }
 
 #[test]

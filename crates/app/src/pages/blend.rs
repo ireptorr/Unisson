@@ -2,7 +2,7 @@
 
 use eframe::egui::{Label, RichText, Ui, vec2};
 use unisson_core::model::{Card, Kind};
-use unisson_core::{Blend as Data, BlendInvite, BlendPerson, BlendStep, BlendStory, Remote};
+use unisson_core::{Blend as Data, BlendInvite, BlendPerson, BlendStep, BlendStory, Command, Remote};
 
 use super::Route;
 use super::concerts::connected;
@@ -16,7 +16,7 @@ use crate::pictures::Size;
 use crate::side::facts;
 use crate::theme::{RAISED, SOFT, body, strong, title};
 use crate::tracks::list;
-use crate::widgets::{self, Tone, bar, button, button_enabled, empty, heading, loaded, page_title, soft, text_field};
+use crate::widgets::{self, Tone, bar, button, button_enabled, empty, heading, loaded, menu_item, page_title, soft, text_field};
 
 const PORTRAIT: f32 = 44.0;
 
@@ -45,6 +45,7 @@ impl Blends {
             return invite_to_connect(ui, cx);
         }
         if let Some(Ok(id)) = self.joining.as_ref().and_then(Remote::get) {
+            cx.send(Command::ReloadLibrary);
             *self = Self::new(cx);
             return cx.go(Route::Blend(id.to_string()));
         }
@@ -210,19 +211,122 @@ fn told(ui: &mut Ui, stories: &[BlendStory]) {
 pub struct Blend {
     id: String,
     data: Remote<Data>,
+    change: Change,
+}
+
+/// Ce que l'utilisateur veut faire de ce Blend, sous l'en-tête de la page.
+enum Change {
+    None,
+    Rename(String),
+    Leave,
+    Renaming(Remote<()>),
+    Leaving(Remote<()>),
+}
+
+impl Change {
+    /// Les deux entrées du menu.
+    fn choices(&mut self, ui: &mut Ui, cx: &mut Cx, blend: &Data) {
+        const ONLY_THERE: &str = "Spotify ne le permet pour ce Blend que dans son appli, sur ton téléphone.";
+        if menu_item(ui, icons::PENCIL, "Renommer", false) {
+            if blend.rights.rename {
+                *self = Self::Rename(blend.title.clone());
+            } else {
+                cx.send(Command::Notify(ONLY_THERE.to_owned()));
+            }
+        }
+        if menu_item(ui, icons::LOG_OUT, "Quitter ce Blend", false) {
+            if blend.rights.leave {
+                *self = Self::Leave;
+            } else {
+                cx.send(Command::Notify(ONLY_THERE.to_owned()));
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, id: &str, blend: &Data) {
+        let id = id.to_owned();
+        let next = match self {
+            Self::None => None,
+            Self::Rename(name) => panel(ui, |ui| {
+                ui.label(RichText::new("Renommer ce Blend").font(title(18.0)));
+                ui.add_space(10.0);
+                bar(ui, |ui| {
+                    let (_, entered) = text_field(ui, name, "Nom du Blend", "Nom du Blend", (ui.available_width() - 220.0).min(320.0));
+                    let ready = !name.trim().is_empty() && name.trim() != blend.title;
+                    if (button_enabled(ui, "Renommer", Tone::Main, ready).clicked() || entered) && ready {
+                        let name = name.clone();
+                        let asked = cx.core.discover(|discover| async move { discover.rename_blend(&id, &name).await });
+                        return Some(Self::Renaming(asked));
+                    }
+                    button(ui, "Annuler", Tone::Quiet).clicked().then_some(Self::None)
+                })
+            }),
+            Self::Leave => panel(ui, |ui| {
+                ui.label(RichText::new("Quitter ce Blend ?").font(title(18.0)));
+                soft(
+                    ui,
+                    if blend.people.len() > 2 {
+                        "Tes titres n'y seront plus. Pour revenir, il faudra une nouvelle invitation."
+                    } else {
+                        "Vous n'êtes que deux : le Blend disparaîtra pour ton ami aussi. C'est définitif."
+                    },
+                );
+                ui.add_space(12.0);
+                bar(ui, |ui| {
+                    if button(ui, "Quitter", Tone::Danger).clicked() {
+                        return Some(Self::Leaving(cx.core.discover(|discover| async move { discover.leave_blend(&id).await })));
+                    }
+                    button(ui, "Rester", Tone::Quiet).clicked().then_some(Self::None)
+                })
+            }),
+            Self::Renaming(asked) | Self::Leaving(asked) => match asked.get() {
+                Some(Err(failure)) => {
+                    cx.send(Command::Notify(format!("Spotify a refusé, rien n'a changé : {failure}")));
+                    Some(Self::None)
+                }
+                _ => None,
+            },
+        };
+        if let Some(next) = next {
+            *self = next;
+        }
+    }
+
+    /// La demande a abouti.
+    fn done(&self) -> bool {
+        matches!(self, Self::Renaming(asked) | Self::Leaving(asked) if asked.get().is_some_and(|answer| answer.is_ok()))
+    }
+}
+
+fn panel<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(16.0);
+    let shown = eframe::egui::Frame::NONE.fill(RAISED).corner_radius(14).inner_margin(20).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        content(ui)
+    });
+    shown.inner
 }
 
 impl Blend {
     pub fn new(cx: &Cx, id: &str) -> Self {
         let wanted = id.to_owned();
-        Self { id: id.to_owned(), data: cx.core.discover(|discover| async move { discover.blend(&wanted).await }) }
+        Self { id: id.to_owned(), data: cx.core.discover(|discover| async move { discover.blend(&wanted).await }), change: Change::None }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         if !connected(cx) {
             return invite_to_connect(ui, cx);
         }
+        if self.change.done() {
+            cx.send(Command::ReloadLibrary);
+            if matches!(self.change, Change::Leaving(_)) {
+                cx.send(Command::Notify("Tu as quitté ce Blend.".to_owned()));
+                return cx.go(Route::Blends);
+            }
+            *self = Self::new(cx, &self.id);
+        }
         let id = &self.id;
+        let change = &mut self.change;
         let retry = loaded(ui, &self.data, |ui, blend| {
             let card = Card {
                 kind: Kind::Playlist,
@@ -248,9 +352,10 @@ impl Blend {
                     {
                         cx.copy(ui.ctx(), link, "Lien d'invitation copié.");
                     }
-                    more_menu(ui, cx, &card, |_, _| {});
+                    more_menu(ui, cx, &card, |ui, cx| change.choices(ui, cx, blend));
                 },
             );
+            change.ui(ui, cx, id, blend);
             told(ui, &blend.stories);
             ui.add_space(14.0);
             if blend.tracks.is_empty() {

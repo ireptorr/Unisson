@@ -928,6 +928,8 @@ fn cherche_un_concert() {
 
     window.click("Concert : Lise Aubin, Le Trianon · Paris");
     window.see("Billets sur Billets du port");
+    window.click("Ça m'intéresse");
+    window.see("Ça ne m'intéresse plus");
     window.capture("104-concert");
     window.scroll(600.0);
     window.capture("105-concert-suite");
@@ -955,6 +957,23 @@ fn melange_ses_gouts_avec_un_ami() {
     window.click("Rejoindre");
     window.see("Ce qui vous rapproche");
     window.capture("111-blend-page");
+    window.click("Options de Tom + Léa");
+    window.click("Renommer");
+    window.write("Nom du Blend", " en été");
+    window.capture("112-blend-renommer");
+    window.click("Renommer");
+    window.see("Options de Tom + Léa en été");
+    window.click("Options de Tom + Léa en été");
+    window.click("Quitter ce Blend");
+    window.see("Quitter ce Blend ?");
+    window.capture("113-blend-quitter");
+    window.click("Quitter");
+    window.until("de retour à la liste", |window| window.harness.query_all_by_label("Rejoindre un Blend").next().is_some());
+    window.see("Oda + Léa");
+    window.click("Oda + Léa");
+    window.click("Options de Oda + Léa");
+    window.click("Renommer");
+    window.until("explication", |window| window.state().notices.iter().any(|notice| notice.text.contains("ton téléphone")));
 }
 
 #[test]

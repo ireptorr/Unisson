@@ -58,7 +58,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
 
-pub use crate::blend::{Blend, BlendInvite, BlendPerson, BlendStep, BlendStory, SpotifyFolder};
+pub use crate::blend::{Blend, BlendInvite, BlendPerson, BlendRights, BlendStep, BlendStory, SpotifyFolder};
 pub use crate::cache::PLAYER as PLAYER_DATA;
 pub use crate::canvas::Canvas;
 pub use crate::concerts::{Concert, ConcertFilter, ConcertGenre, ConcertGroup, ConcertPage, ConcertPlace, Concerts, Offer, Place};

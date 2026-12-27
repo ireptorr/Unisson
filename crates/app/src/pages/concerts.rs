@@ -3,7 +3,8 @@
 use chrono::{Datelike, Days, NaiveDate};
 use eframe::egui::{Align2, Color32, CursorIcon, Direction, Id, OpenUrl, Rect, Response, Role, Sense, Shape, Ui, WidgetInfo, pos2, vec2};
 use unisson_core::{
-    Concert as Data, ConcertFilter, ConcertGroup, ConcertPage, ConcertPlace, Concerts as Found, Offer, Place, Remote, SpotifyJamStep,
+    Command, Concert as Data, ConcertFilter, ConcertGroup, ConcertPage, ConcertPlace, Concerts as Found, Offer, Place, Remote,
+    SpotifyJamStep,
 };
 
 use super::Route;
@@ -16,7 +17,7 @@ use crate::icons;
 use crate::pictures::Size;
 use crate::side::facts;
 use crate::theme::{DANGER, RAISED, SOFT, TEXT, body, music, quick, strong, title};
-use crate::widgets::{self, Tone, button, chip, choice, empty, heading, loaded, page_title, paint_line, pill, text_field};
+use crate::widgets::{self, Tone, button, button_enabled, chip, choice, empty, heading, loaded, page_title, paint_line, pill, text_field};
 
 const ROW: f32 = 76.0;
 /// Genres montrés avant « Plus de genres », les plus proches des goûts du compte d'abord.
@@ -368,26 +369,60 @@ pub fn tour(ui: &mut Ui, cx: &mut Cx, concerts: &[Data], all: &mut bool) {
 pub struct Concert {
     id: String,
     data: Remote<ConcertPage>,
+    interest: Interest,
+}
+
+/// « Ça m'intéresse » : ce qui est vrai depuis l'ouverture de la page, et la demande en cours.
+#[derive(Default)]
+struct Interest {
+    now: Option<bool>,
+    asking: Option<Remote<bool>>,
+}
+
+impl Interest {
+    fn ui(&mut self, ui: &mut Ui, cx: &mut Cx, page: &ConcertPage) {
+        match self.asking.as_ref().and_then(Remote::get) {
+            Some(Ok(saved)) => {
+                self.now = Some(*saved);
+                self.asking = None;
+            }
+            Some(Err(failure)) => {
+                cx.send(Command::Notify(format!("Spotify n'a pas pris ton choix : {failure}")));
+                self.asking = None;
+            }
+            None => {}
+        }
+        let saved = self.now.unwrap_or(page.saved);
+        let (text, tone) = if saved { ("Ça ne m'intéresse plus", Tone::Quiet) } else { ("Ça m'intéresse", Tone::Main) };
+        if button_enabled(ui, text, tone, self.asking.is_none()).clicked() {
+            let id = page.concert.id.clone();
+            self.asking = Some(cx.core.discover(|discover| async move { discover.mark_concert(&id, !saved).await }));
+        }
+    }
 }
 
 impl Concert {
     pub fn new(cx: &Cx, id: &str) -> Self {
         let wanted = id.to_owned();
-        Self { id: id.to_owned(), data: cx.core.discover(|discover| async move { discover.concert(&wanted).await }) }
+        Self {
+            id: id.to_owned(),
+            data: cx.core.discover(|discover| async move { discover.concert(&wanted).await }),
+            interest: Interest::default(),
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         if !connected(cx) {
             return invite(ui, cx);
         }
-        let retry = loaded(ui, &self.data, |ui, page| show(ui, cx, page));
+        let retry = loaded(ui, &self.data, |ui, page| show(ui, cx, page, &mut self.interest));
         if retry {
             *self = Self::new(cx, &self.id);
         }
     }
 }
 
-fn show(ui: &mut Ui, cx: &mut Cx, page: &ConcertPage) {
+fn show(ui: &mut Ui, cx: &mut Cx, page: &ConcertPage, interest: &mut Interest) {
     let concert = &page.concert;
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 300.0));
     let clip = ui.clip_rect();
@@ -407,6 +442,8 @@ fn show(ui: &mut Ui, cx: &mut Cx, page: &ConcertPage) {
         ui.label(eframe::egui::RichText::new(text).font(strong(15.0)).color(DANGER));
         ui.add_space(8.0);
     }
+    interest.ui(ui, cx, page);
+    ui.add_space(14.0);
 
     let time = event_time(&concert.start);
     let doors = page.doors.as_deref().map(event_time).filter(|doors| !doors.is_empty() && *doors != time);

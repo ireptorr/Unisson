@@ -138,6 +138,11 @@ impl Door {
         read(path, &self.common(Method::PUT, COMMON, path, "application/json", Vec::new()).await?)
     }
 
+    /// Retire quelque chose du compte. La réponse est vide.
+    pub async fn delete_common(&mut self, path: &str) -> Result<()> {
+        self.common(Method::DELETE, COMMON, path, "application/json", Vec::new()).await.map(drop)
+    }
+
     /// Fait dire ce texte par la voix du DJ. Rend l'adresse du son, valable quelques minutes.
     pub async fn speech(&mut self, words: &impl prost::Message) -> Result<String> {
         let response = self.ask(Method::POST, COMMON, SPEECH, "application/x-www-form-urlencoded", words.encode_to_vec()).await?;

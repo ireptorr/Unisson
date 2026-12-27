@@ -208,6 +208,10 @@ struct Shared {
     revoked: Mutex<HashSet<String>>,
     /// L'invitation au Blend de Tom a été acceptée.
     blended: AtomicBool,
+    /// Le nom donné au Blend de Tom.
+    blend_name: Mutex<Option<String>>,
+    /// Concerts marqués « Ça m'intéresse ».
+    concerts: Mutex<HashSet<String>>,
 }
 
 /// Invitation de Tom à mélanger ses goûts avec les siens.
@@ -240,6 +244,8 @@ impl Spotify {
             chats: Chats::default(),
             revoked: Mutex::default(),
             blended: AtomicBool::default(),
+            blend_name: Mutex::default(),
+            concerts: Mutex::default(),
         });
         let router = Router::new()
             .route("/api/token", post(token))
@@ -266,6 +272,8 @@ impl Spotify {
                 on_get(|Path(title): Path<String>| async move { Json(json!({ "extract": format!("{title} {ABOUT}") })) }),
             )
             .route("/playlist/v2/user/{user}/rootlist", on_get(rootlist))
+            .route("/playlist/v2/playlist/{id}/changes", post(rename_blend))
+            .route("/playlist-permission/v1/playlist/{id}/permission/member/user/{user}", axum::routing::delete(leave_blend))
             .route("/blend-invitation/{*path}", axum::routing::any(blend))
             .route("/lexicon-session-provider/context-resolve/v2/session", on_get(dj))
             .route("/lexicon-session-provider/context-resolve/v2/session/{turn}", on_get(dj_set))
@@ -505,8 +513,20 @@ async fn pages(State(shared): State<Arc<Shared>>, body: Bytes) -> Json<Value> {
                 { "url": "https://billets.exemple.fr/1", "providerName": "Billets du port", "minPrice": 28, "maxPrice": 42, "currency": "EUR" },
                 { "url": "https://places.exemple.fr/1", "providerName": "Places en vue", "availability": "SOLD_OUT" },
             ] });
+            data["saved"] = json!(shared.concerts.lock().unwrap().contains(uri));
             data["relatedConcerts"] = json!({ "items": (6..12).map(concert).collect::<Vec<_>>() });
             json!({ "data": { "concert": data } })
+        }
+        "addConcertToLibrary" | "removeConcertFromLibrary" => {
+            let concert = variables["concertUri"].as_str().unwrap().to_owned();
+            let operation = order["operationName"].as_str().unwrap();
+            shared.calls.lock().unwrap().push(format!("{operation} {concert}"));
+            if operation.starts_with("add") {
+                shared.concerts.lock().unwrap().insert(concert);
+            } else {
+                shared.concerts.lock().unwrap().remove(&concert);
+            }
+            json!({ "data": { "concert": { "__typename": "ConcertLibraryResponse" } } })
         }
         "canvas" => {
             // Un titre sur deux a sa vidéo.
@@ -537,7 +557,11 @@ async fn rootlist(State(shared): State<Arc<Shared>>, Path(_): Path<String>) -> J
         let picture = json!([{ "targetName": "large", "url": format!("{}/image/{}", shared.catalog.0, number % 24) }]);
         (
             format!("spotify:playlist:{}", id('p', number)),
-            json!({ "attributes": { "name": name, "format": "blend", "pictureSize": picture } }),
+            json!({
+                "attributes": { "name": name, "format": "blend", "pictureSize": picture },
+                // Celui d'Oda ne se renomme pas d'ici.
+                "capabilities": { "canView": true, "canCancelMembership": true, "canEditMetadata": number == BLENDED },
+            }),
         )
     };
     let mut lists = vec![
@@ -548,10 +572,32 @@ async fn rootlist(State(shared): State<Arc<Shared>>, Path(_): Path<String>) -> J
         ("spotify:end-group:f1".to_owned(), Value::Null),
     ];
     if shared.blended.load(Ordering::Relaxed) {
-        lists.insert(0, blend(BLENDED, "Tom + Léa"));
+        let name = shared.blend_name.lock().unwrap().clone();
+        lists.insert(0, blend(BLENDED, name.as_deref().unwrap_or("Tom + Léa")));
     }
     let (items, about): (Vec<Value>, Vec<Value>) = lists.into_iter().map(|(uri, about)| (json!({ "uri": uri }), about)).unzip();
     Json(json!({ "contents": { "items": items, "metaItems": about } }))
+}
+
+async fn rename_blend(State(shared): State<Arc<Shared>>, Path(list): Path<String>, Json(change): Json<Value>) -> Response {
+    let operation = &change["deltas"][0]["ops"][0];
+    let name = operation["updateListAttributes"]["newAttributes"]["values"]["name"].as_str();
+    let (true, "UPDATE_LIST_ATTRIBUTES", Some(name)) = (list == id('p', BLENDED), operation["kind"].as_str().unwrap_or_default(), name)
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    shared.calls.lock().unwrap().push(format!("renomme {name}"));
+    *shared.blend_name.lock().unwrap() = Some(name.to_owned());
+    Json(json!({ "revision": "AAAA" })).into_response()
+}
+
+async fn leave_blend(State(shared): State<Arc<Shared>>, Path((list, user)): Path<(String, String)>, headers: HeaderMap) -> StatusCode {
+    let me = headers["authorization"].to_str().unwrap().trim_start_matches("Bearer token-") == user;
+    if !me || list != id('p', BLENDED) || !shared.blended.swap(false, Ordering::Relaxed) {
+        return StatusCode::FORBIDDEN;
+    }
+    shared.calls.lock().unwrap().push(format!("{user} quitte"));
+    StatusCode::OK
 }
 
 async fn blend(State(shared): State<Arc<Shared>>, method: Method, Path(path): Path<String>, headers: HeaderMap) -> Response {

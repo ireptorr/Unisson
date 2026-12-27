@@ -1,10 +1,10 @@
 //! Les Blends : une playlist que Spotify compose avec les goûts de plusieurs personnes.
 //!
-//! L'API officielle n'en dit rien. Tout passe par la connexion des Jams, et rien n'est créé ni
-//! rejoint sans un clic de l'utilisateur. Le fonctionnement du service est décrit par la
+//! L'API officielle n'en dit rien. Tout passe par la connexion des Jams, et rien n'est créé,
+//! rejoint, renommé ni quitté sans un clic de l'utilisateur. Le fonctionnement du service est décrit par la
 //! documentation de Melzo ; aucun code n'en vient.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::discover::{Discover, list};
 use crate::spotify::model::{Card, Kind, Track};
@@ -36,6 +36,14 @@ pub struct Blend {
     pub link: Option<String>,
     pub stories: Vec<BlendStory>,
     pub tracks: Vec<Track>,
+    pub rights: BlendRights,
+}
+
+/// Ce que Spotify laisse faire à ce compte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlendRights {
+    pub rename: bool,
+    pub leave: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +118,18 @@ fn blends(root: &Value) -> Vec<Card> {
             })
         })
         .collect()
+}
+
+/// Le nom de cette playlist et les droits du compte. Sans indication, seul un essai le dira.
+fn standing(root: &Value, id: &str) -> (String, BlendRights) {
+    let uri = format!("spotify:playlist:{id}");
+    let about = list(root.pointer("/contents/items"))
+        .zip(list(root.pointer("/contents/metaItems")))
+        .find_map(|(item, about)| (item.get("uri")?.as_str()? == uri).then_some(about));
+    let name = about.and_then(|about| about.get("attributes")).map(|attributes| words(attributes, "name")).unwrap_or_default();
+    let known = about.and_then(|about| about.get("capabilities"));
+    let may = |right: &str| known.is_none_or(|known| known.get(right).and_then(Value::as_bool).unwrap_or(false));
+    (name, BlendRights { rename: may("canEditMetadata"), leave: may("canCancelMembership") })
 }
 
 fn invite(id: &str, page: &Value) -> BlendInvite {
@@ -205,13 +225,39 @@ impl Discover {
         let page = door.get_common(&format!("{SERVICE}/v3/get-invitation/{id}")).await?;
         // Sans les phrases, la page reste utile.
         let stories = door.get_common(&format!("{SERVICE}/v3/data-stories/{id}")).await.map(|page| stories(&page)).unwrap_or_default();
+        let (name, rights) = standing(&self.rootlist().await.unwrap_or_default(), id);
         Ok(Blend {
-            title: words(&page, "title"),
+            title: Some(name).filter(|name| !name.is_empty()).unwrap_or_else(|| words(&page, "title")),
             people: list(page.get("members")).filter_map(person).collect(),
             link: link(&page, "invitation_link"),
             stories,
             tracks: self.contents(&format!("spotify:playlist:{id}")).await?,
+            rights,
         })
+    }
+
+    pub async fn rename_blend(&self, id: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if !is_id(id) || name.is_empty() {
+            return Err(Error::NotFound);
+        }
+        let change = json!({ "deltas": [{
+            "ops": [{ "kind": "UPDATE_LIST_ATTRIBUTES", "updateListAttributes": { "newAttributes": { "values": { "name": name } } } }],
+            "info": { "source": { "client": "WEBPLAYER" } },
+        }] });
+        self.door()?.post_common(&format!("/playlist/v2/playlist/{id}/changes"), &change).await.map(drop)
+    }
+
+    /// Quitte ce Blend. À deux, il disparaît pour l'autre aussi.
+    pub async fn leave_blend(&self, id: &str) -> Result<()> {
+        if !is_id(id) {
+            return Err(Error::NotFound);
+        }
+        let mut door = self.door()?;
+        let me = door.me().await?;
+        let mut path = url::Url::parse("https://a/playlist-permission/v1/playlist").map_err(|_| Error::NotFound)?;
+        path.path_segments_mut().map_err(|()| Error::NotFound)?.extend([id, "permission", "member", "user", me.as_str()]);
+        door.delete_common(path.path()).await
     }
 
     /// Crée une invitation et rend son lien. La playlist naît quand quelqu'un l'ouvre.
@@ -239,9 +285,21 @@ impl Discover {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+
+    #[test]
+    fn ne_promet_que_ce_que_spotify_permet() {
+        let root = json!({ "contents": {
+            "items": [{ "uri": "spotify:playlist:a" }, { "uri": "spotify:playlist:b" }],
+            "metaItems": [
+                { "attributes": { "name": "Léa + Tom" }, "capabilities": { "canView": true, "canCancelMembership": true } },
+                { "attributes": { "name": "Oda" } },
+            ],
+        } });
+        assert_eq!(standing(&root, "a"), ("Léa + Tom".to_owned(), BlendRights { rename: false, leave: true }));
+        assert_eq!(standing(&root, "b").1, BlendRights { rename: true, leave: true });
+        assert_eq!(standing(&root, "c"), (String::new(), BlendRights { rename: true, leave: true }));
+    }
 
     #[test]
     fn lit_les_dossiers_de_l_appli_spotify() {

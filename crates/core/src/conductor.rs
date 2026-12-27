@@ -209,6 +209,8 @@ pub enum Command {
     LoadOlder(String),
     /// Montre une phrase brève, comme les autres avis.
     Notify(String),
+    /// Une page vient de changer les playlists du compte : la bibliothèque est à relire.
+    ReloadLibrary,
     /// Accepte ou retire les Jams de Spotify, dont l'accès n'est pas officiel.
     AllowSpotifyJams(bool),
     SpotifyJam(Ask),
@@ -2096,6 +2098,7 @@ impl Conductor {
             }
             Command::LoadOlder(friend) => self.load_older(friend),
             Command::Notify(text) => self.notify(text),
+            Command::ReloadLibrary => self.state.library += 1,
             Command::AllowSpotifyJams(allowed) => {
                 if self.change_settings(|values| values.spotify_jams = allowed) {
                     self.ask_spotify(if allowed { Ask::Open } else { Ask::Forget });
