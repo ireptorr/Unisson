@@ -825,7 +825,7 @@ fn visite_les_nouvelles_pages() {
     window.capture("81-menu-carte");
     window.click("Épingler");
     window.until("épinglée", |window| window.state().session.preferences.pins.len() == 1);
-    window.menu("Pour cuisiner");
+    window.menu("Matins lents");
     window.click("Ranger dans un dossier");
     window.click("Soirées");
     window.until("rangée", |window| window.state().session.preferences.folders[0].items.len() == 1);
@@ -1048,7 +1048,7 @@ fn montre_la_musique_de_l_ordinateur() {
     window.click("Compte");
     window.click("Réglages");
     window.write("Chercher un réglage", "dossier");
-    window.see("Dossier musique");
+    window.see("Dossier Musique");
     window.capture("113-reglages-fichiers");
 }
 
