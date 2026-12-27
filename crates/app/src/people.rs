@@ -66,7 +66,7 @@ pub fn friend_menu(ui: &mut Ui, cx: &mut Cx, friend: &Friend, in_thread: bool) {
             title: format!("Retirer {} ?", friend.profile.name),
             text: "Vous ne verrez plus vos écoutes et ne pourrez plus vous écrire.",
             action: "Retirer",
-            command: Command::Social(ClientMessage::RemoveFriend { user: id.clone() }),
+            command: Box::new(Command::Social(ClientMessage::RemoveFriend { user: id.clone() })),
         });
     }
 }

@@ -50,7 +50,7 @@ pub enum Dialog {
         title: String,
         text: &'static str,
         action: &'static str,
-        command: Command,
+        command: Box<Command>,
     },
 }
 
@@ -122,7 +122,7 @@ impl Dialog {
             title: format!("Retirer « {} » ?", card.name),
             text: "Si c'est ta playlist, elle est supprimée. Spotify permet de la récupérer pendant 90 jours, depuis la page de ton compte.",
             action: "Retirer",
-            command,
+            command: Box::new(command),
         }
     }
 
@@ -309,7 +309,7 @@ impl Dialog {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     let confirmed = button(ui, action, Tone::Danger).clicked();
                     if confirmed {
-                        cx.send(command.clone());
+                        cx.send(command.as_ref().clone());
                     }
                     button(ui, "Annuler", Tone::Quiet).clicked() || confirmed
                 })

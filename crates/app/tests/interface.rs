@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use testkit::{BLEND_LINK, JAM_LINK, Person, Publisher, World, package, uri};
+use testkit::{BLEND_LINK, JAM_LINK, Person, Publisher, World, package, uri, wav};
 use unisson_app::App;
 use unisson_core::model::Track;
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
 use unisson_core::spotify_jam::wire;
-use unisson_core::{Command, Core, LinkStatus, Preferences, SpotifyJamAsk, State};
+use unisson_core::{Command, Core, LinkStatus, LocalFiles, Preferences, SpotifyJamAsk, State};
 
 struct Window {
     harness: Harness<'static, App>,
@@ -935,4 +935,75 @@ fn write_listens(world: &World, name: &str) {
         .collect();
     std::fs::create_dir_all(world.folder.join(name)).unwrap();
     std::fs::write(world.folder.join(name).join("ecoutes.jsonl"), lines).unwrap();
+}
+
+#[test]
+fn montre_la_musique_de_l_ordinateur() {
+    let world = World::new();
+    let person = world.person("lea");
+    let folder = world.folder.join("musique");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (artist, album, title) in [("Garage", "Maquette", "Un"), ("Garage", "Maquette", "Deux"), ("Voisins", "Cour", "Trois")] {
+        std::fs::write(folder.join(format!("{title}.wav")), wav(artist, album, title, 20)).unwrap();
+    }
+    let local = LocalFiles { on: false, music: false, downloads: false, folders: vec![folder] };
+    person.core.send(Command::Prefer(Preferences { local, ..Preferences::default() }));
+    let mut window = Window::open(person.core);
+
+    // Un clic suffit, depuis le menu « Créer ».
+    window.click("Créer");
+    window.click("Ajouter mes fichiers locaux");
+    window.see("Écoute aussi la musique de ton ordinateur");
+    window.capture("110-fichiers-eteints");
+    window.click("Montrer ma musique");
+    window.see("Lire Trois");
+    window.see("Fichiers locaux");
+    window.click("Lire Deux");
+    window.until("lecture", |window| {
+        let state = window.state();
+        state.player.track.as_ref().is_some_and(|track| track.name == "Deux") && !state.player.paused
+    });
+    window.click("À suivre");
+    window.until("la suite", |window| window.harness.query_all_by_label("Lire Trois").count() == 2);
+    window.capture("111-fichiers");
+    window.click("Options pour Trois");
+    window.see("Ne plus jouer ce titre");
+    assert!(window.harness.query_all_by_label("Ajouter à une playlist").next().is_none());
+    window.click("Ne plus jouer ce titre");
+    window.until("masqué", |window| window.state().session.preferences.hidden.len() == 1);
+    window.capture("112-masque");
+
+    window.click("Compte");
+    window.click("Session privée");
+    window.until("session privée", |window| window.state().session.preferences.private);
+    window.click("Compte");
+    window.click("Réglages");
+    window.write("Chercher un réglage", "dossier");
+    window.see("Dossier musique");
+    window.capture("113-reglages-fichiers");
+}
+
+#[test]
+fn ouvre_un_titre_et_un_episode() {
+    let world = World::new();
+    let mut window = Window::open(inside(&world, "lea").core);
+    window.see("Conçu pour toi");
+    // Les dossiers de l'appli Spotify se déplient, avec leurs playlists.
+    window.click("Soirées calmes");
+    window.capture("114-dossier-spotify");
+    window.click("Route de nuit");
+    window.click("Options pour Marée haute");
+    window.click("Voir le titre");
+    window.see("Titres proches");
+    window.capture("115-titre");
+    window.click("Albums");
+    window.choose_shelf("Podcasts");
+    window.click("Face B");
+    window.click("Non écoutés");
+    window.see("Lire 30. Le studio sous la gare");
+    assert!(window.harness.query_all_by_label("Lire 29. Ce que garde la bande").next().is_none());
+    window.capture("116-podcast");
+    window.click("Voir 30. Le studio sous la gare");
+    window.see("Description");
+    window.capture("117-episode");
 }

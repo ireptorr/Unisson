@@ -40,7 +40,9 @@ impl Saved {
         let clicked = if card.kind == Kind::Artist {
             button(ui, if saved { on } else { off }, Tone::Quiet).clicked()
         } else {
-            let (icon, label) = if saved { (icons::CIRCLE_CHECK, on) } else { (icons::CIRCLE_PLUS, off) };
+            let (yes, no) =
+                if card.uri.contains(":track:") { (icons::HEART_FILLED, icons::HEART) } else { (icons::CIRCLE_CHECK, icons::CIRCLE_PLUS) };
+            let (icon, label) = if saved { (yes, on) } else { (no, off) };
             let (id, rect) = ui.allocate_space(vec2(42.0, 42.0));
             widgets::IconButton::new(icon, label).size(28.0).lit(saved, music()).show(ui, rect.center(), id).clicked()
         };

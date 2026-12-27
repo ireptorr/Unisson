@@ -8,6 +8,9 @@ use unisson_core::{Core, Remote, SpotifyFolder};
 
 use crate::pages::Chunks;
 
+/// Versions de la bibliothèque et des sources pour lesquelles une lecture vaut.
+type Version = (u64, u64);
+
 pub struct Shelf {
     pub playlists: Chunks<Card>,
     pub albums: Chunks<Card>,
@@ -18,7 +21,7 @@ pub struct Shelf {
     account: Option<Remote<Me>>,
     seen: u64,
     /// Dossiers rangés dans l'appli Spotify, quand la connexion des Jams est ouverte.
-    folders: Option<((u64, u64), Remote<Vec<SpotifyFolder>>)>,
+    folders: Option<(Version, Remote<Vec<SpotifyFolder>>)>,
     shown: Arc<Vec<SpotifyFolder>>,
 }
 
@@ -70,7 +73,7 @@ impl Shelf {
         self.books.poll(|at| core.fetch(move |api| async move { api.books(at).await }));
     }
 
-    fn poll_folders(&mut self, core: &Core, version: (u64, u64)) {
+    fn poll_folders(&mut self, core: &Core, version: Version) {
         if self.folders.as_ref().is_none_or(|(known, _)| *known != version) {
             self.folders = Some((version, core.discover(|discover| async move { discover.folders().await })));
         }

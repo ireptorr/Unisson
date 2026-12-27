@@ -279,7 +279,7 @@ impl Settings {
                 title: "Supprimer ton compte d'amis ?".to_owned(),
                 text: "Tes amis, tes messages et ton activité sont effacés du serveur, pour toi et pour tes amis. Ton compte Spotify n'est pas touché.",
                 action: "Supprimer",
-                command: Command::Social(ClientMessage::DeleteAccount),
+                command: Box::new(Command::Social(ClientMessage::DeleteAccount)),
             });
         }
     }
@@ -457,7 +457,7 @@ fn listening(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
             title: "Effacer ton historique ?".to_owned(),
             text: "Les écoutes gardées par Unisson et tes statistiques sont effacées de cet ordinateur. Spotify garde les siennes.",
             action: "Effacer",
-            command: Command::ForgetListens,
+            command: Box::new(Command::ForgetListens),
         });
     }
     if !now.searches.is_empty() && lines.action(ui, "Recherches récentes", &count(now.searches.len(), "recherche"), "Oublier", Tone::Quiet)

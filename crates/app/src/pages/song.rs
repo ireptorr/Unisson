@@ -7,7 +7,7 @@ use unisson_core::{ArtistMore, Command, Line, Remote};
 use super::collections::Saved;
 use crate::cards::page_head;
 use crate::cx::Cx;
-use crate::format::long_duration;
+use crate::format::duration;
 use crate::icons;
 use crate::theme::{SOFT, TEXT, body};
 use crate::tracks::{artist_routes, list, track_menu};
@@ -91,7 +91,7 @@ fn head(ui: &mut Ui, cx: &mut Cx, track: &Track, saved: &mut Saved) {
     };
     let current = cx.state.player.is_current(&track.uri);
     let playing = current && !cx.state.player.paused;
-    let length = long_duration(std::time::Duration::from_millis(track.duration_ms));
+    let length = duration(std::time::Duration::from_millis(track.duration_ms));
     page_head(
         ui,
         cx,
