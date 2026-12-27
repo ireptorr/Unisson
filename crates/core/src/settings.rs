@@ -82,6 +82,9 @@ pub struct Preferences {
     /// Garder sur cet ordinateur ce qui a été écouté.
     pub keep_listens: bool,
 
+    /// Montrer le titre en cours sur le profil Discord.
+    pub discord: bool,
+
     pub searches: Vec<String>,
     /// Où chercher des concerts ; `None` suit la ville du compte Spotify.
     pub concert_place: Option<Place>,
@@ -118,6 +121,7 @@ impl Default for Preferences {
             sound: Sound::default(),
             discover: true,
             keep_listens: true,
+            discord: true,
             searches: Vec::new(),
             concert_place: None,
             concert_radius: 100,

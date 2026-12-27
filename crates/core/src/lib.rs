@@ -13,6 +13,7 @@
 //! - [`concerts`] : les concerts, par les mêmes pages internes ;
 //! - [`blend`], [`dj`], [`canvas`] : les mélanges à plusieurs, le DJ parlant et la vidéo d'un titre ;
 //! - [`plan`] : la file de l'utilisateur ;
+//! - [`discord`] : le titre en cours sur le profil Discord ;
 //! - [`listens`] : ce qui a été écouté ici ;
 //! - [`update`] : les nouvelles versions de l'application ;
 //! - [`local`] : le petit serveur local qui sert cette page et le retour de connexion.
@@ -21,6 +22,7 @@ mod blend;
 mod canvas;
 mod concerts;
 mod conductor;
+mod discord;
 mod discover;
 mod dj;
 mod jam;
@@ -99,6 +101,8 @@ pub struct Config {
     /// Remplace les adresses internes de Spotify pendant les tests.
     pub spotify_jams: Option<String>,
     pub open_data: OpenData,
+    /// Où trouver l'application Discord de cet ordinateur, par ordre d'essai.
+    pub discord: Vec<PathBuf>,
     /// `None` : l'application ne cherche pas de nouvelle version.
     pub updates: Option<Updates>,
     /// Ouvre une adresse dans le navigateur de l'utilisateur.
@@ -126,6 +130,7 @@ impl Config {
                 wikidata: var("UNISSON_WIKIDATA", "https://www.wikidata.org"),
                 wikipedia: var("UNISSON_WIKIPEDIA", "https://fr.wikipedia.org"),
             },
+            discord: discord::pipes(),
             updates: Updates::from_build(),
             browser: |url| open::that_detached(url),
         })
@@ -241,6 +246,7 @@ impl Core {
         });
         let state = conductor.watch();
         tokio::spawn(conductor.run(inbox));
+        tokio::spawn(discord::run(config.discord, state.clone()));
         tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, jam_auth, inputs.clone()));
         let updater = Updater::start(config.updates, Arc::clone(&wake));
         drop(inside);

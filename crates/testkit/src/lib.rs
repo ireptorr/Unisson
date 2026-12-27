@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used)]
 
 mod chats;
+#[cfg(unix)]
+mod discord;
 mod player;
 mod releases;
 mod spotify;
@@ -18,6 +20,8 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use unisson_core::{Command, Config, Core, OpenData, State, Updates};
 
+#[cfg(unix)]
+pub use discord::FakeDiscord;
 pub use player::FakePlayer;
 pub use releases::{Publisher, package};
 pub use spotify::{BLEND_LINK, JAM_LINK, JAM_SHORT_LINK, SPEAKER, Spotify, uri};
@@ -84,6 +88,11 @@ impl World {
         self.serve(listener);
     }
 
+    /// Où les applications de ce monde cherchent Discord.
+    pub fn discord(&self) -> PathBuf {
+        self.folder.join("discord")
+    }
+
     /// Une installation neuve, avant toute connexion.
     pub fn stranger(&self, name: &str) -> Person {
         self.install(name, None)
@@ -104,6 +113,7 @@ impl World {
                 wikidata: self.spotify.url.clone(),
                 wikipedia: self.spotify.url.clone(),
             },
+            discord: vec![self.discord()],
             updates,
             browser: |_| Ok(()),
         };
