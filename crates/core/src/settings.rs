@@ -102,7 +102,7 @@ pub struct Preferences {
     pub releases_day: String,
     /// Sorties que la cloche signale encore.
     pub new_releases: usize,
-    /// Adresse d'un serveur mandataire, appliquée au lancement.
+    /// Adresse d'un proxy, appliquée au lancement.
     pub proxy: Option<String>,
     /// Laisser la carte graphique dessiner. S'applique au lancement.
     pub hardware: bool,

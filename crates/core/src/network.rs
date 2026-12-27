@@ -1,11 +1,11 @@
-//! Le serveur mandataire choisi dans les réglages. Sans choix, celui de Windows sert tout seul.
+//! Le proxy choisi dans les réglages. Sans choix, celui de Windows sert tout seul.
 
 use url::Url;
 
-/// L'adresse écrite par l'utilisateur, remise en forme. `None` si elle ne désigne pas un serveur mandataire.
+/// L'adresse écrite par l'utilisateur, remise en forme. `None` si elle ne désigne pas un proxy.
 pub fn clean_proxy(text: &str) -> Option<String> {
     let text = text.trim();
-    let url = Url::parse(text).ok().filter(|url| url.has_host()).or_else(|| Url::parse(&format!("http://{text}")).ok())?;
+    let url = if text.contains("://") { Url::parse(text) } else { Url::parse(&format!("http://{text}")) }.ok()?;
     let known = matches!(url.scheme(), "http" | "https" | "socks4" | "socks5");
     // Chromium ne sait pas lire un mot de passe dans cette adresse.
     let plain = url.username().is_empty() && url.password().is_none();
@@ -29,7 +29,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lit_l_adresse_d_un_serveur_mandataire() {
+    fn lit_l_adresse_d_un_proxy() {
         assert_eq!(clean_proxy(" 10.0.0.1:3128 ").as_deref(), Some("http://10.0.0.1:3128"));
         assert_eq!(clean_proxy("proxy.exemple.fr").as_deref(), Some("http://proxy.exemple.fr:80"));
         assert_eq!(clean_proxy("socks5://a.fr").as_deref(), Some("socks5://a.fr:1080"));

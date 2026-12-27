@@ -211,16 +211,16 @@ impl Settings {
             now.hardware,
             || cx.prefer(|preferences| preferences.hardware = !now.hardware),
         );
-        lines.line(ui, "Serveur mandataire", "Vide, Unisson suit celui de Windows. Au prochain lancement.", |ui| {
+        lines.line(ui, "Proxy", "Vide, Unisson suit celui de Windows. Au prochain lancement.", |ui| {
             let changed = self.proxy.trim() != now.proxy.as_deref().unwrap_or_default();
             let saved = changed && button(ui, "Garder", Tone::Main).clicked();
             let width = if changed { 150.0 } else { 240.0 };
-            let (_, entered) = text_field(ui, &mut self.proxy, "Serveur mandataire", "http://hôte:port", width);
+            let (_, entered) = text_field(ui, &mut self.proxy, "Proxy", "http://hôte:port", width);
             if (saved || entered) && changed {
                 let wanted = Some(self.proxy.trim()).filter(|text| !text.is_empty());
                 let clean = wanted.and_then(unisson_core::clean_proxy);
                 if wanted.is_some() && clean.is_none() {
-                    cx.send(Command::Notify("Cette adresse n'est pas celle d'un serveur mandataire.".to_owned()));
+                    cx.send(Command::Notify("Cette adresse n'est pas celle d'un proxy.".to_owned()));
                 } else {
                     self.proxy = clean.clone().unwrap_or_default();
                     cx.prefer(|preferences| preferences.proxy = clean);

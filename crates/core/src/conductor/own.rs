@@ -421,7 +421,6 @@ impl Conductor {
         let (api, discover) = (Arc::clone(&self.api), Arc::clone(&self.discover));
         let current = self.state.player.track.clone();
         self.mixing = true;
-        self.notify("Des suggestions se glissent dans ta liste…");
         self.spawn(async move {
             let tracks = whole_list(&api, &discover, &context).await.unwrap_or_default();
             let artist = current.as_ref().and_then(|track| track.artists.first());

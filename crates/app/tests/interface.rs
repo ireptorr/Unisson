@@ -1040,6 +1040,7 @@ fn montre_la_musique_de_l_ordinateur() {
     assert!(window.harness.query_all_by_label("Ajouter à une playlist").next().is_none());
     window.click("Ne plus jouer ce titre");
     window.until("masqué", |window| window.state().session.preferences.hidden.len() == 1);
+    window.until("suite sans lui", |window| window.harness.query_all_by_label("Lire Trois").count() == 1);
     window.capture("112-masque");
 
     window.click("Compte");
@@ -1050,6 +1051,10 @@ fn montre_la_musique_de_l_ordinateur() {
     window.write("Chercher un réglage", "dossier");
     window.see("Dossier Musique");
     window.capture("113-reglages-fichiers");
+    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    window.write("Chercher un réglage", "proxy");
+    window.see("Proxy");
+    window.capture("118-reglages-avances");
 }
 
 #[test]
@@ -1075,4 +1080,15 @@ fn ouvre_un_titre_et_un_episode() {
     window.click("Voir 30. Le studio sous la gare");
     window.see("Description");
     window.capture("117-episode");
+    // La lecture aléatoire passe par trois états, comme dans l'appli Spotify.
+    window.choose_shelf("Playlists");
+    window.click("Route de nuit");
+    window.click("Lire Verre et sel");
+    window.until("lecture", |window| window.state().player.is_current(&uri(2)));
+    window.click("Lecture aléatoire");
+    window.click("Ajouter des suggestions à la lecture aléatoire");
+    window.see("Arrêter la lecture aléatoire intelligente");
+    window.click("À suivre");
+    window.until("suggestions", |window| window.state().plan.len() > 3);
+    window.capture("119-aleatoire-intelligente");
 }

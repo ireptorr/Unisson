@@ -17,7 +17,7 @@ use crate::pages::{Route, Target, target};
 use crate::people::{HEAD, PAD};
 use crate::pictures::Size;
 use crate::theme::{SOFT, TEXT, WELL, body, mix, music, strong, title};
-use crate::tracks::{ROW, Row, artist_routes, row, track_menu};
+use crate::tracks::{ROW, Row, artist_routes, hidden, row, track_menu};
 use crate::transport::{self, Tint};
 use crate::widgets::{self, IconButton, Tone, button, chip, empty, loaded, menu, menu_item};
 
@@ -152,7 +152,8 @@ impl Queue {
             label(ui, "En lecture");
             rows(ui, cx, "en-cours", std::slice::from_ref(track), cx.state.player.context.clone());
         }
-        let plan = std::sync::Arc::clone(&cx.state.plan);
+        // Un titre masqué ne passera pas : il n'a rien à faire dans la suite.
+        let plan: Vec<Planned> = cx.state.plan.iter().filter(|planned| !hidden(cx, &planned.track)).cloned().collect();
         let (auto, chosen): (Vec<&Planned>, Vec<&Planned>) = plan.iter().partition(|planned| planned.auto);
         if !chosen.is_empty() {
             if label_with(ui, "Ajoutés à la file", Some("Tout enlever")) {

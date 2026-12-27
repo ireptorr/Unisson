@@ -11,18 +11,19 @@ Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour �
 ## Ce que fait l'application
 
 - **Accueil** : raccourcis, reprise de l'écoute, mixes et radios, tendances, nouveautés de tes artistes, genres, humeurs, épisodes à finir.
-- **Musique** : recherche complète (titres, artistes, albums, playlists, podcasts, livres audio), pages d'artiste avec discographie, écoutes, artistes proches et présentation, crédits des titres, paroles synchronisées.
-- **Bibliothèque** : épingles, dossiers, trois affichages, quatre tris, filtre.
+- **Musique** : recherche complète (titres, artistes, albums, playlists, podcasts, livres audio), pages d'artiste avec discographie, écoutes, artistes proches et présentation, crédits des titres, paroles synchronisées, une page par titre.
+- **Fichiers locaux** : les MP3, M4A, FLAC, OGG, Opus et WAV des dossiers Musique et Téléchargements, et de ceux que tu ajoutes. Ils se mêlent à la file, passent par l'égaliseur et ne quittent pas ton PC.
+- **Bibliothèque** : épingles, dossiers d'Unisson et de l'appli Spotify, trois affichages, quatre tris, filtre.
 - **Playlists** : création, nom, description, image, choix de plusieurs titres, tri, filtre, copier-coller, glisser-déposer pour ranger ou copier, titres recommandés, avertissement avant d'ajouter un doublon.
-- **Podcasts et livres audio** : reprise là où l'écoute s'est arrêtée, épisodes gardés.
-- **Lecteur** : file qu'on réordonne, historique, radio d'un titre, lecture automatique quand la file se vide, lecture aléatoire, répétition, minuteur de veille, autres appareils du compte, plein écran, mini-lecteur au-dessus des autres fenêtres, boutons dans l'aperçu de la barre des tâches.
+- **Podcasts et livres audio** : reprise là où l'écoute s'est arrêtée, épisodes gardés, tri et filtre des épisodes, une page par épisode.
+- **Lecteur** : file qu'on réordonne, historique, radio d'un titre, lecture automatique quand la file se vide, lecture aléatoire simple ou intelligente (des suggestions s'y glissent), répétition, titres et artistes à ne plus jouer, minuteur de veille, autres appareils du compte, plein écran, mini-lecteur au-dessus des autres fenêtres, boutons dans l'aperçu de la barre des tâches, icône près de l'horloge.
 - **Concerts** : ceux de ta ville ou d'une autre, par distance, date et genre, avec la fiche de chacun et ses billetteries. Les dates d'un artiste sont aussi sur sa page.
 - **DJ** : Spotify choisit la musique par thèmes et une voix les présente. Un bouton lui fait choisir autre chose, un réglage coupe la voix.
 - **Blend** : tes mélanges de goûts, ce qu'ils disent de vous, une invitation à créer ou à rejoindre.
 - **Canvas** : la courte vidéo en boucle de certains titres, à la place de la pochette.
 - **Son** : égaliseur à six bandes avec ses préréglages, fondu enchaîné jusqu'à 12 secondes, enchaînement sans blanc, même volume pour tous les titres, mono, qualité jusqu'à 256 kbit/s, vitesse des podcasts.
 - **Ton profil et tes statistiques** : titres et artistes les plus écoutés, temps d'écoute, heures et jours. Les statistiques sont calculées sur ton PC et y restent.
-- **Réglages** : accueil, son, lecture, affichage, notifications, vie privée, démarrage, avec une recherche. `Ctrl + K` mène à n'importe quelle page ou action.
+- **Réglages** : accueil, son, lecture, affichage, notifications, vie privée et session privée, démarrage, stockage, proxy, avec une recherche. `Ctrl + K` mène à n'importe quelle page ou action.
 - **Jams de Spotify** : en lancer un depuis la page Jam ou le menu d'un titre, inviter avec un lien Spotify, rejoindre celui d'un ami qui n'a que l'appli Spotify.
 - **Discord** : le titre en cours sur ton profil, avec sa pochette et le temps qui défile. Rien à relier, il suffit que l'appli Discord soit ouverte sur le même PC. Se coupe dans les réglages.
 - **Amis de Spotify** : ce que chacun a écouté en dernier, à lire d'un clic.
@@ -99,7 +100,7 @@ Les touches média du clavier marchent aussi, même fenêtre réduite.
 | `crates/app` | L'interface, dessinée par la carte graphique avec [egui](https://github.com/emilk/egui) et wgpu |
 | `crates/core` | Spotify, lecture, amis et jams, sans aucune interface |
 | `crates/sound` | Égaliseur, fondu, volume égal : le traitement du son, compilé en WebAssembly pour le fil audio du lecteur |
-| `crates/windows` | La barre de titre, les boutons de la barre des tâches et le lancement au démarrage. Seule caisse où `unsafe` est permis |
+| `crates/windows` | La barre de titre, l'icône près de l'horloge, les boutons de la barre des tâches et le lancement au démarrage. Seule caisse où `unsafe` est permis |
 | `crates/social` | Les règles du serveur d'amis : comptes, messages, jams |
 | `crates/server` | Ce serveur pour une machine ordinaire : axum et SQLite |
 | `crates/worker` | Le même pour Cloudflare Workers |
@@ -150,7 +151,8 @@ Sous Linux, la vue du lecteur n'existe pas : le terminal affiche l'adresse à ou
 - L'usage doit rester personnel : les règles de Spotify interdisent tout service commercial bâti sur son lecteur, et elles ne tranchent pas clairement le cas de l'écoute synchronisée.
 - Pas de clips musicaux : leur vidéo est protégée et ne se lit que dans l'application de Spotify. « Ça m'intéresse » sur un concert, qui écrirait sur ton compte, n'est pas proposé.
 - Le DJ n'est pas ouvert à tous les comptes ni dans tous les pays.
-- Pas de téléchargement ni de fichiers locaux, et pas de son sans perte ni de 320 kbit/s : Spotify ne les donne qu'à ses propres applications.
+- Les fichiers locaux ne se rangent pas dans les playlists de Spotify et ne se lisent pas pendant un jam.
+- Pas de téléchargement, et pas de son sans perte ni de 320 kbit/s : Spotify ne les donne qu'à ses propres applications.
 - Les règles de Spotify pour les développeurs interdisent de superposer deux titres, donc le fondu enchaîné. Il est éteint d'origine.
 - Le choix de la qualité passe par une fonction interne du lecteur officiel : s'il change, la qualité redevient automatique.
 
