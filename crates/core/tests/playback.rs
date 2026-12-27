@@ -60,6 +60,18 @@ fn suivant_marche_des_l_ouverture() {
 }
 
 #[test]
+fn suivant_n_est_pas_perdu_pendant_le_chargement() {
+    let world = World::new();
+    let lea = world.stranger("lea");
+    world.log_in(&lea);
+    let tracks = liked(&lea);
+    lea.wait("lecteur prêt", |state| state.player.status == PlayerStatus::Ready);
+    lea.core.send(Command::Play { tracks, start: 4, context: None });
+    lea.core.send(Command::Next);
+    hears(&lea, 5);
+}
+
+#[test]
 fn la_file_marche_des_l_ouverture() {
     let world = World::new();
     let lea = reopened(&world);
