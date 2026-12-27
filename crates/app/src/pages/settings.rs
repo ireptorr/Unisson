@@ -347,7 +347,7 @@ fn library(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
 
 fn listening(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
     let now = cx.state.session.preferences.clone();
-    lines.heading(ui, "Suggestions et historique");
+    lines.heading(ui, "Suggestions, historique et partage");
     lines.switch(
         ui,
         "Suggestions libres",
@@ -361,6 +361,13 @@ fn listening(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
         "Sur ton ordinateur seulement. Il sert à l'historique et aux statistiques.",
         now.keep_listens,
         || cx.prefer(|preferences| preferences.keep_listens = !now.keep_listens),
+    );
+    lines.switch(
+        ui,
+        "Afficher ma musique sur Discord",
+        "Le titre en cours apparaît sur ton profil. Éteins-le si Discord affiche déjà Spotify, pour ne pas l'avoir en double.",
+        now.discord,
+        || cx.prefer(|preferences| preferences.discord = !now.discord),
     );
     let kept = count(cx.core.listens().len(), "écoute");
     if lines.action(ui, "Effacer l'historique", &format!("{kept} pour l'instant."), "Effacer", Tone::Danger) {

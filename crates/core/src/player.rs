@@ -72,7 +72,7 @@ impl Player {
         (self.position + elapsed.mul_f32(self.speed())).min(self.duration)
     }
 
-    fn speed(&self) -> f32 {
+    pub(crate) fn speed(&self) -> f32 {
         if self.track.as_ref().is_some_and(Track::is_episode) { self.podcast_speed } else { 1.0 }
     }
 

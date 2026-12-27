@@ -77,6 +77,9 @@ pub struct Preferences {
     /// Garder sur cet ordinateur ce qui a été écouté.
     pub keep_listens: bool,
 
+    /// Montrer le titre en cours sur le profil Discord.
+    pub discord: bool,
+
     pub searches: Vec<String>,
     /// Amis et jams propres à Unisson, par codes, à travers son serveur. Sans eux, l'application ne le contacte pas.
     pub codes: bool,
@@ -107,6 +110,7 @@ impl Default for Preferences {
             sound: Sound::default(),
             discover: true,
             keep_listens: true,
+            discord: true,
             searches: Vec::new(),
             codes: false,
         }

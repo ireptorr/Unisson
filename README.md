@@ -20,6 +20,7 @@ Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour �
 - **Ton profil et tes statistiques** : titres et artistes les plus écoutés, temps d'écoute, heures et jours. Les statistiques sont calculées sur ton PC et y restent.
 - **Réglages** : accueil, son, lecture, affichage, notifications, vie privée, démarrage, avec une recherche. `Ctrl + K` mène à n'importe quelle page ou action.
 - **Jams de Spotify** : en lancer un depuis la page Jam ou le menu d'un titre, inviter avec un lien Spotify, rejoindre celui d'un ami qui n'a que l'appli Spotify.
+- **Discord** : le titre en cours sur ton profil, avec sa pochette et le temps qui défile. Rien à relier, il suffit que l'appli Discord soit ouverte sur le même PC. Se coupe dans les réglages.
 - **Amis de Spotify** : ce que chacun a écouté en dernier, à lire d'un clic.
 - **Messages de Spotify** : lire et écrire à des gens qui n'ont que l'appli Spotify, leur envoyer un titre. Spotify ne laisse écrire qu'à ceux avec qui tu as déjà partagé un Jam, un Blend ou une playlist.
 - **Entre utilisateurs d'Unisson**, en option dans les réglages avancés : jams synchronisés, amis par code et messages privés, à travers un petit serveur fourni ici. Sans cette option, l'application ne le contacte pas.
