@@ -111,6 +111,13 @@ fn frame(_creation: &eframe::CreationContext, app: App) -> App {
     app
 }
 
+/// Fermée réduite, la fenêtre a pu retenir une taille minuscule. Si elle se rouvre agrandie, rien ne
+/// se voit d'abord, mais elle tombe à cette taille dès qu'on la déplace.
+fn usable_size(window: ViewportBuilder) -> ViewportBuilder {
+    let least = egui::Vec2::from(LEAST_WINDOW);
+    if window.inner_size.is_some_and(|size| size.x < least.x || size.y < least.y) { window.with_inner_size(USUAL_WINDOW) } else { window }
+}
+
 fn run() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     // Le cœur démarre avant la fenêtre : il la réveillera dès qu'elle existera.
@@ -152,6 +159,7 @@ fn run() -> anyhow::Result<()> {
             // Sous Windows, Unisson dessine lui-même sa barre de titre.
             .with_decorations(!cfg!(windows)),
         persistence_path: Some(data.join("fenetre.ron")),
+        window_builder: Some(Box::new(usable_size)),
         ..Default::default()
     };
     let open = move |creation: &eframe::CreationContext| {
