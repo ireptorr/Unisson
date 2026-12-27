@@ -11,6 +11,7 @@ name = "unisson_app"
 [dependencies]
 unisson-core.workspace = true
 unisson-protocol.workspace = true
+unisson-windows.workspace = true
 anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "persistence", "system_fonts", "wayland", "wgpu", "x11"] }
@@ -20,7 +21,6 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.17", default-features = false }
-unisson-windows.workspace = true
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [build-dependencies]
