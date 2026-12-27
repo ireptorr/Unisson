@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use eframe::egui::Ui;
 use unisson_core::model::{Card, Track};
-use unisson_core::{Command, Remote};
+use unisson_core::{Command, Remote, TRENDS};
 
 use super::home::intro;
 use crate::cards::cards;
@@ -20,7 +20,7 @@ pub struct Charts {
 impl Charts {
     pub fn new(cx: &Cx) -> Self {
         Self {
-            tracks: cx.core.discover(|discover| async move { discover.trends().await }),
+            tracks: cx.core.discover(|discover| async move { discover.trends(TRENDS).await }),
             artists: cx.core.discover(|discover| async move { discover.trending_artists().await }),
             sources: cx.state.sources,
         }

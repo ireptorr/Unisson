@@ -70,7 +70,9 @@ const NEAR: usize = 8;
 /// Titres d'une radio.
 const RADIO: usize = 50;
 /// Titres des tendances : une recherche chacun.
-const TRENDS: usize = 20;
+pub const TRENDS: usize = 20;
+/// Titres lus au plus dans une liste composée par Spotify.
+const CONTENTS: usize = 200;
 const REMEMBERED: usize = 200;
 
 /// Une rangée de cartes, avec son titre.
@@ -455,11 +457,8 @@ impl Discover {
     pub async fn radio(&self, uri: &str, artist: Option<&Named>) -> Result<Vec<Track>> {
         if self.inside() {
             let station = format!("spotify:station:{}", uri.trim_start_matches("spotify:"));
-            match self.contents(&station).await {
-                Ok(mut tracks) if !tracks.is_empty() => {
-                    tracks.truncate(RADIO);
-                    return Ok(tracks);
-                }
+            match self.first_contents(&station, RADIO).await {
+                Ok(tracks) if !tracks.is_empty() => return Ok(tracks),
                 Ok(_) => {}
                 Err(error) => tracing::warn!(%error, "radio de Spotify non lue"),
             }
@@ -515,6 +514,11 @@ impl Discover {
 
     /// Titres d'une liste que l'API officielle refuse de montrer, comme les mixes de Spotify.
     pub async fn contents(&self, uri: &str) -> Result<Vec<Track>> {
+        self.first_contents(uri, CONTENTS).await
+    }
+
+    /// Les premiers seulement : chaque titre compte dans le quota.
+    async fn first_contents(&self, uri: &str, most: usize) -> Result<Vec<Track>> {
         if !self.inside() || !uri.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b':') {
             return Err(Error::Forbidden);
         }
@@ -524,7 +528,7 @@ impl Discover {
             .flat_map(|page| list(page.get("tracks")))
             .filter_map(|track| Some(track.get("uri")?.as_str()?.strip_prefix("spotify:track:")?.to_owned()))
             .filter(|id| seen.insert(id.clone()))
-            .take(200)
+            .take(most)
             .collect();
         self.api.tracks(&ids).await
     }
@@ -532,11 +536,12 @@ impl Discover {
     // --- Tendances -----------------------------------------------------------
 
     /// Les titres les plus écoutés de la semaine par ceux qui partagent leurs écoutes sur ListenBrainz.
-    pub async fn trends(&self) -> Result<Vec<Track>> {
+    /// Chacun coûte une recherche : `most` les limite à ce qui sera montré.
+    pub async fn trends(&self, most: usize) -> Result<Vec<Track>> {
         if !self.outside() {
             return Ok(Vec::new());
         }
-        if let Some(trends) = self.trends.get("semaine") {
+        if let Some(trends) = self.trends.get(&most.to_string()) {
             return Ok(trends);
         }
         #[derive(Deserialize)]
@@ -552,7 +557,7 @@ impl Discover {
         struct Answer {
             payload: Payload,
         }
-        let url = format!("{}/1/stats/sitewide/recordings?range=week&count={TRENDS}", self.open.listenbrainz);
+        let url = format!("{}/1/stats/sitewide/recordings?range=week&count={most}", self.open.listenbrainz);
         let rows = self.ask::<Answer>(&url).await?.payload.recordings;
         let mut tracks: Vec<Track> = Vec::new();
         let mut whole = true;
@@ -571,7 +576,7 @@ impl Discover {
                 Err(_) => whole = false,
             }
         }
-        self.trends.put("semaine", &tracks, if whole { LONG } else { PARTIAL });
+        self.trends.put(&most.to_string(), &tracks, if whole { LONG } else { PARTIAL });
         Ok(tracks)
     }
 

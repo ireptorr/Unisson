@@ -1,6 +1,7 @@
 //! L'accueil : ce que l'on écoute d'habitude, puis des idées, à parcourir comme une étagère.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui::{Color32, CursorIcon, Frame, Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use unisson_core::model::{Card, Episode, Home as Data, Kind, Track};
@@ -9,7 +10,7 @@ use unisson_core::{ArtistMore, Command, LIKED, Remote, Section, SpotifyJamStep};
 use super::{Route, shows};
 use crate::cards::{Heard, card_route, cards, halo, heard, picture, play_or_pause};
 use crate::cx::Cx;
-use crate::format::greeting;
+use crate::format::{greeting, until};
 use crate::icons;
 use crate::pictures::Size;
 use crate::theme::{ON_MUSIC, RAISED, SOFT, TEXT, body, mix, music, quick, strong, title};
@@ -24,6 +25,9 @@ const SHORTCUTS: usize = 7;
 const SHORTCUT: f32 = 60.0;
 /// Une rangée se charge un peu avant d'arriver à l'écran.
 const AHEAD: f32 = 700.0;
+
+/// Une pause plus courte passe avant d'avoir été lue.
+const PAUSE_SHOWN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Filter {
@@ -104,6 +108,9 @@ impl Home {
         if cx.state.session.outdated {
             renew(ui, cx);
         }
+        if let Some(left) = cx.core.pause().filter(|left| *left >= PAUSE_SHOWN) {
+            paused(ui, left);
+        }
         if self.filter == Filter::Podcasts {
             return self.podcasts(ui, cx);
         }
@@ -172,7 +179,7 @@ impl Home {
                 }
                 list(ui, cx, "titres", &home.top_tracks[..home.top_tracks.len().min(TOP)], None, false);
             }
-            if let Some(trends) = shelf(ui, &mut shelves.trends, || cx.core.discover(|discover| async move { discover.trends().await }))
+            if let Some(trends) = shelf(ui, &mut shelves.trends, || cx.core.discover(|discover| async move { discover.trends(TOP).await }))
                 && !trends.is_empty()
             {
                 if heading_more(ui, "Tendances de la semaine", "Tout voir") {
@@ -274,6 +281,21 @@ fn near(ui: &mut Ui, cx: &mut Cx, slot: &mut Option<(String, Remote<ArtistMore>)
         heading(ui, &format!("Parce que tu écoutes {name}"));
         cards(ui, cx, "proches", &more.related, true);
     }
+}
+
+/// Dit jusqu'à quand Spotify limite Unisson, et ce qui marche en attendant.
+fn paused(ui: &mut Ui, left: Duration) {
+    Frame::NONE.fill(RAISED).corner_radius(14).inner_margin(16).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        widgets::hint(
+            ui,
+            &format!(
+                "Spotify limite les demandes d'Unisson jusqu'à {}. D'ici là, certaines pages et certains titres peuvent être refusés. Ce que tu as déjà ouvert reste affiché, et tes fichiers, tes Jams et tes messages marchent.",
+                until(left)
+            ),
+        );
+    });
+    ui.add_space(10.0);
 }
 
 /// Une nouvelle version peut demander une autorisation de plus à Spotify.

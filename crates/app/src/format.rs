@@ -46,6 +46,17 @@ pub fn clock(at: u64) -> String {
     local(at).map_or_else(String::new, |time| format!("{:02}:{:02}", time.hour(), time.minute()))
 }
 
+/// Fin d'une attente : « 16:55 », « demain, 16:55 » ou « mardi 29 décembre, 16:55 ».
+pub fn until(wait: Duration) -> String {
+    let end = Local::now() + wait;
+    let time = format!("{:02}:{:02}", end.hour(), end.minute());
+    match (end.date_naive() - today()).num_days() {
+        0 => time,
+        1 => format!("demain, {time}"),
+        _ => format!("{}, {time}", day(end.date_naive(), today())),
+    }
+}
+
 pub fn date_of(at: u64) -> Option<NaiveDate> {
     local(at).map(|time| time.date_naive())
 }

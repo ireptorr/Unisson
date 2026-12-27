@@ -95,6 +95,8 @@ struct Seen {
     created: Option<String>,
     duplicates: Option<Arc<Duplicates>>,
     refusals: u64,
+    /// Spotify imposait une pause à l'image d'avant.
+    paused: bool,
     /// Mise à jour déjà annoncée.
     update: Option<String>,
 }
@@ -365,7 +367,9 @@ impl App {
             // Une conversation cachée ne se relit pas toutes les secondes.
             self.people.open_chat(&cx, None);
         }
-        if retry {
+        let paused = self.core.pause().is_some();
+        let over = std::mem::replace(&mut self.seen.paused, paused) && !paused;
+        if retry || over {
             shelf.retry();
         }
         if logged_in {

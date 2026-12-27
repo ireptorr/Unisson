@@ -25,13 +25,24 @@ impl From<Error> for Failure {
         tracing::debug!(%error, "appel à Spotify en échec");
         Self::new(match error {
             Error::LoggedOut => "Ta session Spotify a expiré. Reconnecte-toi dans les réglages.",
-            Error::RateLimited(seconds) => return Self(format!("Spotify demande une pause. Réessaie dans {seconds} s.")),
+            Error::RateLimited(seconds) => return Self(format!("Spotify demande une pause à Unisson. Réessaie dans {}.", wait(seconds))),
             Error::Forbidden => "Spotify refuse cette action. Il faut un compte Premium, déclaré dans ton application Spotify.",
             Error::Refused => "Spotify ne laisse pas Unisson lire cette page pour le moment. Ton compte n'y est pour rien.",
             Error::NotFound => "Spotify ne trouve pas cet élément.",
             Error::Network(_) => "Connexion impossible. Vérifie ton accès à Internet.",
             Error::Unexpected(_) => "Spotify a répondu une erreur. Réessaie dans un instant.",
         })
+    }
+}
+
+/// Une attente à lire d'un coup d'œil : « 40 s », « 12 min », « 22 h 39 ».
+fn wait(seconds: u64) -> String {
+    let minutes = seconds.div_ceil(60);
+    match (minutes / 60, minutes % 60) {
+        _ if seconds < 60 => format!("{seconds} s"),
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes:02}"),
     }
 }
 
@@ -81,4 +92,16 @@ pub fn plain(text: &str) -> String {
         });
     }
     plain
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dit_une_attente_lisible() {
+        for (seconds, text) in [(40, "40 s"), (60, "1 min"), (61, "2 min"), (3600, "1 h"), (81_488, "22 h 39")] {
+            assert_eq!(wait(seconds), text);
+        }
+    }
 }

@@ -1,9 +1,10 @@
 //! Appels à l'API Web. Chaque méthode rend un modèle réduit ; ni l'interface
 //! ni le reste du cœur ne voient les réponses brutes.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use reqwest::Method;
@@ -11,18 +12,28 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use super::cache::Cache;
+use super::cache::{self, Cache};
 use super::model::{
     Album, Card, Device, Episode, Group, Home, Kind, Me, Page, Period, Playback, Playlist, PlaylistEdit, Search, Show, Track, raw,
 };
+use super::pause::{self, Pauses};
 use super::{Auth, Error, Result};
 use crate::files::Files;
 
 const MINUTE: Duration = Duration::from_secs(60);
-const LIBRARY: Duration = Duration::from_secs(5 * 60);
-const CATALOG: Duration = Duration::from_secs(60 * 60);
-/// Une sortie peut attendre quelques heures ; la liste coûte une requête par artiste.
-const RELEASES: Duration = Duration::from_secs(6 * 60 * 60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Les écoutes récentes. Lancer un titre ici les fait relire sans attendre.
+const RECENT: Duration = Duration::from_secs(5 * 60);
+/// Ce que l'utilisateur change ici se relit aussitôt ; ce délai ne joue que pour ce qui change ailleurs.
+const LIBRARY: Duration = Duration::from_secs(30 * 60);
+/// Un album ou un titre ne change presque jamais.
+const CATALOG: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// Spotify recalcule les habitudes une fois par jour environ.
+const HABITS: Duration = Duration::from_secs(12 * 60 * 60);
+const FOUND: Duration = DAY;
+/// Une sortie peut attendre un jour ; la liste coûte une requête par artiste.
+const RELEASES: Duration = DAY;
 const PAGE: u32 = 50;
 /// Maximum accordé à la recherche et aux albums d'un artiste depuis 2026.
 const SHORT_PAGE: u32 = 10;
@@ -33,6 +44,8 @@ const PLAYLIST_BATCH: usize = 100;
 /// Un refus plus court que cela est attendu, un plus long est rendu à l'interface.
 const PATIENCE: u64 = 3;
 const DEFAULT_WAIT: u64 = 30;
+/// Ce que dit Spotify quand c'est un quota qui est épuisé, et pas une rafale.
+const QUOTA: &str = "QUOTA_EXCEEDED";
 /// Le quota de développement est serré : pas de rafale.
 const PARALLEL: usize = 4;
 /// Artistes suivis lus au plus, par pages de cinquante.
@@ -93,7 +106,11 @@ pub struct Api {
     auth: Arc<Auth>,
     base: String,
     cache: Cache,
-    blocked_until: Mutex<Option<Instant>>,
+    pauses: Pauses,
+    /// Demandes parties depuis le lancement, par groupe : le journal les donne quand Spotify en refuse une.
+    sent: Mutex<BTreeMap<&'static str, u32>>,
+    /// Une même lecture demandée de plusieurs endroits à la fois ne part qu'une fois.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     slots: Semaphore,
     /// Les fichiers de cet ordinateur, que des playlists peuvent contenir.
     files: Arc<Files>,
@@ -109,6 +126,11 @@ enum Body<'a> {
     Jpeg(&'a str),
 }
 
+/// Sous quel nom se garde le cœur de cet élément.
+fn heart(uri: &str) -> String {
+    format!("/v1/me/library/contains&uri={uri}")
+}
+
 fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
@@ -118,19 +140,33 @@ fn checked(id: &str) -> Result<&str> {
 }
 
 impl Api {
-    pub fn new(http: reqwest::Client, auth: Arc<Auth>, base: String, files: Arc<Files>) -> Self {
-        Self { files, http, auth, base, cache: Cache::default(), blocked_until: Mutex::new(None), slots: Semaphore::new(PARALLEL) }
+    pub fn new(http: reqwest::Client, auth: Arc<Auth>, base: String, files: Arc<Files>, data: &Path) -> Self {
+        Self {
+            files,
+            http,
+            auth,
+            base,
+            cache: Cache::load(data.join(cache::FILE)),
+            pauses: Pauses::load(data),
+            sent: Mutex::default(),
+            turns: Mutex::default(),
+            slots: Semaphore::new(PARALLEL),
+        }
     }
 
-    /// Au changement de compte, rien de l'ancien ne doit rester.
+    /// Met sur le disque ce que Spotify a répondu.
+    pub fn keep(&self) {
+        self.cache.save();
+    }
+
+    /// Temps qu'il reste avant que Spotify réponde de nouveau à tout.
+    pub fn pause(&self) -> Option<Duration> {
+        self.pauses.longest()
+    }
+
+    /// Au changement de compte, rien de l'ancien ne doit rester. Les pauses, si : elles visent l'application.
     pub fn forget_everything(&self) {
         self.cache.clear();
-        *self.blocked_until.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    }
-
-    fn blocked(&self) -> Option<u64> {
-        let until = (*self.blocked_until.lock().unwrap_or_else(PoisonError::into_inner))?;
-        until.checked_duration_since(Instant::now()).map(|left| left.as_secs() + 1)
     }
 
     async fn send(&self, method: Method, path: &str, query: Query<'_>, body: Body<'_>) -> Result<Vec<u8>> {
@@ -139,9 +175,10 @@ impl Api {
             Method::GET => self.slots.acquire().await.ok(),
             _ => None,
         };
+        let group = pause::group(path);
         let mut retried = false;
         loop {
-            if let Some(seconds) = self.blocked() {
+            if let Some(seconds) = self.pauses.left(group) {
                 return Err(Error::RateLimited(seconds));
             }
             let token = self.auth.token().await?;
@@ -153,6 +190,7 @@ impl Api {
                 Body::Empty if method != Method::GET => request.header(reqwest::header::CONTENT_LENGTH, 0),
                 Body::Empty => request,
             };
+            *self.sent.lock().unwrap_or_else(PoisonError::into_inner).entry(group).or_default() += 1;
             let response = request.send().await?;
             let status = response.status().as_u16();
             match status {
@@ -165,10 +203,11 @@ impl Api {
                 429 => {
                     let header = response.headers().get(reqwest::header::RETRY_AFTER);
                     let wait = header.and_then(|value| value.to_str().ok()?.parse().ok()).unwrap_or(DEFAULT_WAIT);
-                    if retried || wait > PATIENCE {
-                        tracing::warn!(wait, "Spotify demande de ralentir");
-                        *self.blocked_until.lock().unwrap_or_else(PoisonError::into_inner) =
-                            Some(Instant::now() + Duration::from_secs(wait));
+                    let quota = response.bytes().await.is_ok_and(|body| String::from_utf8_lossy(&body).contains(QUOTA));
+                    if retried || quota || wait > PATIENCE {
+                        let sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                        tracing::warn!(wait, quota, group, ?sent, "Spotify demande de ralentir");
+                        self.pauses.impose(if quota { group } else { pause::ALL }, wait);
                         return Err(Error::RateLimited(wait));
                     }
                     retried = true;
@@ -193,18 +232,36 @@ impl Api {
             })
         };
         let key = query.iter().fold(path.to_owned(), |key, (name, value)| format!("{key}&{name}={value}"));
-        if let Some(body) = self.cache.fresh(&key) {
-            return parse(&body);
+        // Une réponse gardée par une autre version peut ne plus se lire : elle se redemande.
+        let known = || self.cache.fresh(&key).and_then(|body| parse(&body).ok());
+        if let Some(value) = known() {
+            return Ok(value);
         }
+        let turn = Arc::clone(self.turns.lock().unwrap_or_else(PoisonError::into_inner).entry(key.clone()).or_default());
+        let held = turn.lock().await;
+        let answer = match known() {
+            Some(value) => Ok(value),
+            None => self.ask(path, query, lifetime, &key, parse).await,
+        };
+        drop(held);
+        // La table et nous : personne d'autre n'attend.
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::strong_count(&turn) == 2 {
+            turns.remove(&key);
+        }
+        answer
+    }
+
+    async fn ask<T>(&self, path: &str, query: Query<'_>, lifetime: Duration, key: &str, parse: impl Fn(&[u8]) -> Result<T>) -> Result<T> {
         match self.send(Method::GET, path, query, Body::Empty).await {
             Ok(body) => {
                 let value = parse(&body)?;
                 if !lifetime.is_zero() {
-                    self.cache.put(key, body.into(), lifetime);
+                    self.cache.put(key.to_owned(), body.into(), lifetime);
                 }
                 Ok(value)
             }
-            Err(error @ (Error::RateLimited(_) | Error::Network(_) | Error::Unexpected(500..=599))) => match self.cache.stale(&key) {
+            Err(error @ (Error::RateLimited(_) | Error::Network(_) | Error::Unexpected(500..=599))) => match self.cache.stale(key) {
                 Some(body) => parse(&body),
                 None => Err(error),
             },
@@ -231,8 +288,8 @@ impl Api {
         let top = [("limit", "20"), ("time_range", Period::Month.as_str())];
         let (history, tracks, artists) = tokio::join!(
             self.recent_rows(),
-            self.get::<raw::Paging<raw::Item>>("/v1/me/top/tracks", &top, CATALOG),
-            self.get::<raw::Paging<raw::Artist>>("/v1/me/top/artists", &top, CATALOG),
+            self.get::<raw::Paging<raw::Item>>("/v1/me/top/tracks", &top, HABITS),
+            self.get::<raw::Paging<raw::Artist>>("/v1/me/top/artists", &top, HABITS),
         );
         let (mut recent, mut recent_albums) = (Vec::new(), Vec::new());
         let (mut seen, mut seen_albums) = (HashSet::new(), HashSet::new());
@@ -254,7 +311,7 @@ impl Api {
     }
 
     async fn recent_rows(&self) -> Result<raw::Paging<raw::Row>> {
-        self.get("/v1/me/player/recently-played", &[("limit", "50")], MINUTE).await
+        self.get("/v1/me/player/recently-played", &[("limit", "50")], RECENT).await
     }
 
     /// Les cinquante dernières écoutes, répétitions comprises.
@@ -264,12 +321,12 @@ impl Api {
 
     pub async fn top_tracks(&self, period: Period) -> Result<Vec<Track>> {
         let query = [("limit", "50"), ("time_range", period.as_str())];
-        Ok(self.get::<raw::Paging<raw::Item>>("/v1/me/top/tracks", &query, CATALOG).await?.map(0, raw::Item::track).items)
+        Ok(self.get::<raw::Paging<raw::Item>>("/v1/me/top/tracks", &query, HABITS).await?.map(0, raw::Item::track).items)
     }
 
     pub async fn top_artists(&self, period: Period) -> Result<Vec<Card>> {
         let query = [("limit", "50"), ("time_range", period.as_str())];
-        let page = self.get::<raw::Paging<raw::Artist>>("/v1/me/top/artists", &query, CATALOG).await?;
+        let page = self.get::<raw::Paging<raw::Artist>>("/v1/me/top/artists", &query, HABITS).await?;
         Ok(page.map(0, |artist| Some(artist.card())).items)
     }
 
@@ -373,12 +430,25 @@ impl Api {
     /// Les titres de ces identifiants, dans le même ordre. Ceux que Spotify ne connaît plus manquent.
     pub async fn tracks(&self, ids: &[String]) -> Result<Vec<Track>> {
         let ids: Vec<&str> = ids.iter().map(String::as_str).filter(|id| is_id(id)).collect();
-        let mut tracks = Vec::with_capacity(ids.len());
-        for batch in ids.chunks(SEVERAL) {
-            let found: raw::Several = self.get("/v1/tracks", &[("ids", &batch.join(","))], CATALOG).await?;
-            tracks.extend(found.tracks.into_iter().flatten().filter_map(raw::Item::track));
+        let key = |id: &str| format!("/v1/tracks/{id}");
+        // Spotify compte une unité par titre, pas par demande : seuls les inconnus partent.
+        let mut seen = HashSet::new();
+        let missing: Vec<&str> = ids.iter().copied().filter(|id| seen.insert(*id) && self.cache.fresh(&key(id)).is_none()).collect();
+        for batch in missing.chunks(SEVERAL) {
+            match self.get::<raw::Several>("/v1/tracks", &[("ids", &batch.join(","))], Duration::ZERO).await {
+                // Un titre remplacé par un autre porte un nouvel identifiant : seul l'ordre fait foi.
+                Ok(found) => {
+                    for (id, track) in batch.iter().zip(found.tracks).filter(|(_, track)| !track.is_null()) {
+                        self.cache.put(key(id), track.to_string().into_bytes().into(), CATALOG);
+                    }
+                }
+                // Mieux vaut les titres déjà connus que rien du tout.
+                Err(error) if ids.iter().all(|id| self.cache.stale(&key(id)).is_none()) => return Err(error),
+                Err(_) => break,
+            }
         }
-        Ok(tracks)
+        let known = |id: &&str| serde_json::from_slice::<raw::Item>(&self.cache.stale(&key(id))?).ok()?.track();
+        Ok(ids.iter().filter_map(known).collect())
     }
 
     /// Numéro international de l'enregistrement.
@@ -393,7 +463,7 @@ impl Api {
         let since = (time::OffsetDateTime::now_utc() - time::Duration::days(FRESH_DAYS)).date().to_string();
         for show in self.shows(0).await?.items.into_iter().take(PODCASTS) {
             let path = format!("/v1/shows/{}/episodes", checked(&show.id)?);
-            let list = match self.get::<raw::Paging<raw::Item>>(&path, &[("limit", FRESH)], LIBRARY).await {
+            let list = match self.get::<raw::Paging<raw::Item>>(&path, &[("limit", FRESH)], HOUR).await {
                 Ok(list) => list.map(0, raw::Item::episode).items,
                 Err(Error::RateLimited(_)) if !(started.is_empty() && new.is_empty()) => break,
                 Err(Error::NotFound) => continue,
@@ -524,7 +594,7 @@ impl Api {
     async fn find(&self, text: &str, kinds: &str, offset: u32) -> Result<raw::Search> {
         let text: String = text.chars().take(SEARCH_CHARS).collect();
         let query = [("q", &*text), ("type", kinds), ("limit", &*SHORT_PAGE.to_string()), ("offset", &*offset.to_string())];
-        self.get("/v1/search", &query, LIBRARY).await
+        self.get("/v1/search", &query, FOUND).await
     }
 
     pub async fn search(&self, text: &str) -> Result<Search> {
@@ -564,11 +634,19 @@ impl Api {
 
     /// Pour chaque adresse, si elle est dans la bibliothèque.
     pub async fn saved(&self, uris: &[String]) -> Result<Vec<bool>> {
-        let mut saved = Vec::with_capacity(uris.len());
-        for batch in uris.chunks(LIBRARY_BATCH) {
-            saved.extend(self.get::<Vec<bool>>("/v1/me/library/contains", &[("uris", &batch.join(","))], MINUTE).await?);
+        let missing: Vec<&str> = uris.iter().map(String::as_str).filter(|uri| self.cache.fresh(&heart(uri)).is_none()).collect();
+        for batch in missing.chunks(LIBRARY_BATCH) {
+            match self.get::<Vec<bool>>("/v1/me/library/contains", &[("uris", &batch.join(","))], Duration::ZERO).await {
+                Ok(saved) => batch.iter().zip(saved).for_each(|(uri, saved)| self.keep_heart(uri, saved)),
+                Err(error) if missing.iter().any(|uri| self.cache.stale(&heart(uri)).is_none()) => return Err(error),
+                Err(_) => break,
+            }
         }
-        Ok(saved)
+        Ok(uris.iter().map(|uri| self.cache.stale(&heart(uri)).as_deref() == Some(b"true".as_slice())).collect())
+    }
+
+    fn keep_heart(&self, uri: &str, saved: bool) {
+        self.cache.put(heart(uri), if saved { b"true".as_slice() } else { b"false" }.into(), LIBRARY);
     }
 
     pub async fn set_saved(&self, uris: &[String], saved: bool) -> Result<()> {
@@ -576,17 +654,20 @@ impl Api {
             let method = if saved { Method::PUT } else { Method::DELETE };
             self.write(method, "/v1/me/library", &[("uris", &batch.join(","))], None).await?;
         }
-        for prefix in [
-            "/v1/me/library",
-            "/v1/me/tracks",
-            "/v1/me/albums",
-            "/v1/me/following",
-            "/v1/me/playlists",
-            "/v1/me/shows",
-            "/v1/me/episodes",
-            "/v1/me/audiobooks",
-        ] {
-            self.cache.forget(prefix);
+        for uri in uris {
+            self.keep_heart(uri, saved);
+            // Seule la liste touchée est à relire. Un livre audio porte l'adresse d'un podcast.
+            let lists: &[&str] = match uri.split(':').nth(1).unwrap_or_default() {
+                "track" => &["tracks"],
+                "album" => &["albums"],
+                "artist" | "user" => &["following"],
+                "playlist" => &["playlists"],
+                "episode" => &["episodes"],
+                _ => &["shows", "audiobooks"],
+            };
+            for list in lists {
+                self.cache.forget(&format!("/v1/me/{list}"));
+            }
         }
         Ok(())
     }
@@ -643,6 +724,11 @@ impl Api {
 
     fn forget_playlist(&self, path: &str) {
         self.cache.forget(path);
+        self.cache.forget("/v1/me/playlists");
+    }
+
+    /// La liste a changé sans passer par ici, par un Blend par exemple.
+    pub fn forget_playlists(&self) {
         self.cache.forget("/v1/me/playlists");
     }
 

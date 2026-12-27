@@ -208,6 +208,8 @@ struct Shared {
     chats: Chats,
     /// Comptes qui ont retiré leur accès à l'application.
     revoked: Mutex<HashSet<String>>,
+    /// Début des adresses dont le quota est épuisé, et l'attente demandée.
+    exhausted: Mutex<Option<(String, u64)>>,
     /// L'invitation au Blend de Tom a été acceptée.
     blended: AtomicBool,
     /// Le nom donné au Blend de Tom.
@@ -245,6 +247,7 @@ impl Spotify {
             speakers: Mutex::default(),
             chats: Chats::default(),
             revoked: Mutex::default(),
+            exhausted: Mutex::default(),
             blended: AtomicBool::default(),
             blend_name: Mutex::default(),
             concerts: Mutex::default(),
@@ -300,6 +303,11 @@ impl Spotify {
     /// Ce compte retire à l'application l'accès qu'il lui avait donné.
     pub fn revoke(&self, name: &str) {
         self.shared.revoked.lock().unwrap().insert(name.to_owned());
+    }
+
+    /// Refuse les adresses qui commencent ainsi, comme un quota épuisé, pendant ce nombre de secondes annoncé.
+    pub fn exhaust(&self, prefix: &str, seconds: u64) {
+        *self.shared.exhausted.lock().unwrap() = Some((prefix.to_owned(), seconds));
     }
 
     pub fn end_jam(&self) {
@@ -804,6 +812,10 @@ async fn api(
     }
     let path = uri.path().trim_start_matches("/v1/");
     shared.calls.lock().unwrap().push(format!("{name} {method} {path}"));
+    if let Some((_, seconds)) = shared.exhausted.lock().unwrap().as_ref().filter(|(prefix, _)| path.starts_with(prefix)) {
+        let reason = json!({ "error": { "status": 429, "message": "Too many requests", "reason": "QUOTA_EXCEEDED" } });
+        return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, seconds.to_string())], Json(reason)).into_response();
+    }
     let parts: Vec<&str> = path.split('/').collect();
     let answer = if method == Method::GET {
         read(&shared, name, &parts, &query)

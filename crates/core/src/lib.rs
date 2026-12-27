@@ -64,7 +64,7 @@ pub use crate::canvas::Canvas;
 pub use crate::concerts::{Concert, ConcertFilter, ConcertGenre, ConcertGroup, ConcertPage, ConcertPlace, Concerts, Offer, Place};
 pub use crate::conductor::{Command, RadioSeed, SleepIn};
 use crate::conductor::{Conductor, Input, Parts};
-pub use crate::discover::{ArtistMore, ArtistPick, Credit, Discover, Merch, OpenData, Section};
+pub use crate::discover::{ArtistMore, ArtistPick, Credit, Discover, Merch, OpenData, Section, TRENDS};
 pub use crate::dj::Dj;
 pub use crate::files::FILES;
 use crate::files::{COVER, Files};
@@ -100,6 +100,7 @@ pub use unisson_protocol as protocol;
 /// Adresse de retour à déclarer dans le tableau de bord de Spotify.
 pub const DEFAULT_PORT: u16 = 8974;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+const KEEP: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -237,7 +238,8 @@ impl Core {
             format!("{origin}/callback"),
         ));
         let files = Arc::new(Files::load(&config.data));
-        let api = Arc::new(Api::new(http.clone(), Arc::clone(&auth), config.spotify_api.clone(), Arc::clone(&files)));
+        let api = Arc::new(Api::new(http.clone(), Arc::clone(&auth), config.spotify_api.clone(), Arc::clone(&files), &config.data));
+        tokio::spawn(keep(Arc::clone(&api)));
         let link = Link::start(http.clone(), Arc::clone(&auth), Arc::clone(&secrets), Arc::clone(&settings), inputs.clone());
         let key = random::secret();
         let jam_auth = Arc::new(spotify_jam::auth(http.clone(), Arc::clone(&secrets), config.spotify_accounts, &origin));
@@ -310,6 +312,11 @@ impl Core {
     /// La réserve se vide au prochain lancement. Faux si le disque refuse.
     pub fn empty_cache(&self) -> bool {
         cache::empty_next_time(&self.data)
+    }
+
+    /// Temps qu'il reste à la pause que Spotify impose, s'il y en a une.
+    pub fn pause(&self) -> Option<Duration> {
+        self.api.pause()
     }
 
     /// Où en est la mise à jour de l'application.
@@ -425,11 +432,21 @@ impl Core {
     }
 }
 
+/// Met de temps en temps les réponses de Spotify sur le disque : l'application peut être coupée net.
+async fn keep(api: Arc<Api>) {
+    loop {
+        tokio::time::sleep(KEEP).await;
+        let api = Arc::clone(&api);
+        let _ = tokio::task::spawn_blocking(move || api.keep()).await;
+    }
+}
+
 impl Drop for Core {
     fn drop(&mut self) {
         // Une requête en cours ne doit pas retenir la fermeture de la fenêtre.
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(Duration::from_millis(300));
+            self.api.keep();
         }
     }
 }

@@ -377,7 +377,7 @@ pub mod raw {
     #[derive(Deserialize)]
     pub struct Several {
         #[serde(default)]
-        pub tracks: Vec<Option<Item>>,
+        pub tracks: Vec<serde_json::Value>,
     }
 
     #[derive(Deserialize)]

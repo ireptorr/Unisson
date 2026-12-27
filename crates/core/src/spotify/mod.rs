@@ -4,9 +4,11 @@ mod api;
 mod auth;
 mod cache;
 pub mod model;
+mod pause;
 
 pub use api::{Api, Control, LIKED, Play, RepeatMode, plain};
 pub use auth::Auth;
+pub use cache::FILE as ANSWERS;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {

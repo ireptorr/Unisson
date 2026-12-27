@@ -1,6 +1,8 @@
-//! Ce que la page du lecteur garde sur le disque : sa taille, et de quoi le vider.
+//! Ce qu'Unisson et la page du lecteur gardent en réserve sur le disque : sa taille, et de quoi le vider.
 
 use std::path::Path;
+
+use crate::spotify::ANSWERS;
 
 /// Dossier de la page du lecteur, dans les données d'Unisson.
 pub const PLAYER: &str = "lecteur";
@@ -37,7 +39,7 @@ fn weight(dir: &Path) -> u64 {
 }
 
 pub fn size(data: &Path) -> u64 {
-    let mut total = 0;
+    let mut total = std::fs::metadata(data.join(ANSWERS)).map_or(0, |about| about.len());
     each(&data.join(PLAYER), DEPTH, &mut |dir| total += weight(dir));
     total
 }
@@ -51,6 +53,7 @@ pub fn obey(data: &Path) {
     let order = data.join(ORDER);
     if order.exists() {
         each(&data.join(PLAYER), DEPTH, &mut |dir| drop(std::fs::remove_dir_all(dir)));
+        let _ = std::fs::remove_file(data.join(ANSWERS));
         let _ = std::fs::remove_file(order);
     }
 }

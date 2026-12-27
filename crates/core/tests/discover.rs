@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use testkit::{BLEND_LINK, Person, World, uri};
 use unisson_core::model::Track;
 use unisson_core::{
-    BlendStep, Command, ConcertFilter, Preferences, Quality, RadioSeed, Remote, Sound, SpotifyJamAsk as Ask, SpotifyJamStep as Step,
+    BlendStep, Command, ConcertFilter, Preferences, Quality, RadioSeed, Remote, Sound, SpotifyJamAsk as Ask, SpotifyJamStep as Step, TRENDS,
 };
 
 #[track_caller]
@@ -154,7 +154,7 @@ fn decouvre_avec_ou_sans_la_connexion_des_jams() {
         ready(&lea.core.discover(|discover| async move { discover.artist(&id).await }))
     };
     assert_eq!((more.source, more.related.len(), more.listeners), ("Wikipédia", 6, None));
-    let trends = ready(&lea.core.discover(|discover| async move { discover.trends().await }));
+    let trends = ready(&lea.core.discover(|discover| async move { discover.trends(TRENDS).await }));
     assert_eq!((trends.len(), trends[1].name.as_str()), (12, "Le quai"));
     let track = tracks[0].clone();
     let credits = ready(&lea.core.discover(|discover| async move { discover.credits(&track).await }));
@@ -187,7 +187,7 @@ fn decouvre_avec_ou_sans_la_connexion_des_jams() {
     lea.core.send(Command::AllowSpotifyJams(false));
     lea.core.send(Command::Prefer(Preferences { discover: false, ..Preferences::default() }));
     lea.wait("fermé", |state| state.spotify_jam.step == Step::Off && !state.session.preferences.discover);
-    assert!(ready(&lea.core.discover(|discover| async move { discover.trends().await })).is_empty());
+    assert!(ready(&lea.core.discover(|discover| async move { discover.trends(TRENDS).await })).is_empty());
 }
 
 /// Avec la connexion des Jams, que tout ce qui suit demande.

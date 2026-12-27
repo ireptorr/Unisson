@@ -54,8 +54,10 @@ const CARD_BATCH: usize = 500;
 /// Contextes lancés dont on se souvient.
 const RECENT: usize = 80;
 /// Rythme de relève d'un autre appareil, en lecture puis en pause.
-const REMOTE_EVERY: Duration = Duration::from_secs(6);
+const REMOTE_EVERY: Duration = Duration::from_secs(20);
 const REMOTE_IDLE: Duration = Duration::from_secs(25);
+/// Une pause qui dure se relève de moins en moins souvent, jusqu'à ce rythme.
+const REMOTE_ASLEEP: Duration = Duration::from_secs(5 * 60);
 /// Temps que met Spotify à refléter une commande.
 const REMOTE_SETTLE: Duration = Duration::from_millis(900);
 /// Avance prise par le minuteur sur la fin du titre.
@@ -410,6 +412,8 @@ pub struct Conductor {
     volume_due: Option<Instant>,
     /// Prochaine relève de ce que joue un autre appareil.
     remote_due: Option<Instant>,
+    /// Prochaine attente si l'autre appareil ne joue toujours pas.
+    remote_idle: Duration,
     /// Volume distant à envoyer une fois le geste fini.
     remote_volume: Option<(f32, Instant)>,
     /// Dernière activité annoncée : adresse et lecture en cours.
@@ -529,6 +533,7 @@ impl Conductor {
             activity_due: None,
             volume_due: None,
             remote_due: None,
+            remote_idle: REMOTE_IDLE,
             remote_volume: None,
             announced: None,
             next_notice: 1,
@@ -859,7 +864,7 @@ impl Conductor {
                 }
             }
             Input::Playback(playback) => self.playback_read(playback),
-            Input::PlaybackMissed => self.remote_due = Some(Instant::now() + REMOTE_IDLE),
+            Input::PlaybackMissed => self.remote_due = Some(Instant::now() + self.idle_reading()),
             Input::Unplanned { id, error } => {
                 self.plan.refused(id);
                 self.notify(Failure::from(error).to_string());
@@ -1434,22 +1439,32 @@ impl Conductor {
             }
             return;
         }
-        self.remote_due = Some(Instant::now() + self.next_reading(&playback));
+        let wait = self.next_reading(&playback);
+        self.remote_due = Some(Instant::now() + wait);
         self.state.devices.remote = Some(playback.device.clone());
         self.resume = None;
         self.change_player(|player| player.follow(playback));
     }
 
     /// Le quota est partagé avec tout le reste : une relève lente, plus une à la fin du titre.
-    fn next_reading(&self, playback: &Playback) -> Duration {
+    fn next_reading(&mut self, playback: &Playback) -> Duration {
         if !playback.playing {
-            return REMOTE_IDLE;
+            return self.idle_reading();
         }
+        self.remote_idle = REMOTE_IDLE;
         let left = playback.track.as_ref().map(|track| track.duration_ms.saturating_sub(playback.position_ms));
         left.map_or(REMOTE_EVERY, |left| (Duration::from_millis(left) + REMOTE_SETTLE).min(REMOTE_EVERY))
     }
 
+    /// Attente avant de relever un appareil muet, plus longue à chaque fois.
+    fn idle_reading(&mut self) -> Duration {
+        let wait = self.remote_idle;
+        self.remote_idle = (wait * 2).min(REMOTE_ASLEEP);
+        wait
+    }
+
     fn leave_remote(&mut self) {
+        self.remote_idle = REMOTE_IDLE;
         self.state.devices.remote = None;
         self.remote_due = None;
         self.remote_volume = None;
@@ -1458,6 +1473,7 @@ impl Conductor {
     /// Passe une commande à l'autre appareil. Faux quand c'est à cet ordinateur d'obéir.
     fn control(&mut self, control: Control) -> bool {
         let Some(device) = self.state.devices.remote.as_ref().map(|device| device.id.clone()) else { return false };
+        self.remote_idle = REMOTE_IDLE;
         let api = Arc::clone(&self.api);
         self.spawn(async move { api.control(&device, control).await.map(|()| None) });
         self.remote_due = Some(Instant::now() + REMOTE_SETTLE);
@@ -2098,7 +2114,10 @@ impl Conductor {
             }
             Command::LoadOlder(friend) => self.load_older(friend),
             Command::Notify(text) => self.notify(text),
-            Command::ReloadLibrary => self.state.library += 1,
+            Command::ReloadLibrary => {
+                self.api.forget_playlists();
+                self.state.library += 1;
+            }
             Command::AllowSpotifyJams(allowed) => {
                 if self.change_settings(|values| values.spotify_jams = allowed) {
                     self.ask_spotify(if allowed { Ask::Open } else { Ask::Forget });

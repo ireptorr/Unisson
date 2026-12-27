@@ -55,11 +55,14 @@ fn main() {
 }
 
 /// Le journal va dans un fichier quand il n'y a pas de console, et repart de zéro à chaque lancement.
+/// Celui d'avant reste à côté : ce qui a mal tourné s'est souvent passé avant de rouvrir.
 fn start_log(data: &Path) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,unisson_core=info,unisson_app=info"));
     let log = tracing_subscriber::fmt().with_env_filter(filter);
     let file = if cfg!(all(windows, not(debug_assertions))) {
-        std::fs::create_dir_all(data).and_then(|()| File::create(data.join("unisson.log"))).ok()
+        let log = data.join("unisson.log");
+        let _ = std::fs::rename(&log, data.join("unisson.precedent.log"));
+        std::fs::create_dir_all(data).and_then(|()| File::create(log)).ok()
     } else {
         None
     };

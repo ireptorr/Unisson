@@ -147,6 +147,7 @@ Sous Linux, la vue du lecteur n'existe pas : le terminal affiche l'adresse à ou
 ## Limites connues
 
 - Spotify ne montre pas aux autres applications ses recommandations, ses mixes ni le contenu des playlists qu'il compose lui-même (Découvertes de la semaine, Daily Mix…). Unisson les affiche une fois les Jams de Spotify activés. Sans eux, les suggestions viennent de bases ouvertes et de tes écoutes.
+- Spotify limite le nombre de demandes d'une application en développement, tous utilisateurs réunis. Unisson garde donc ses réponses sur ton PC : un changement fait sur ton téléphone peut mettre une demi-heure à apparaître. Si la limite est atteinte, l'accueil dit jusqu'à quand, et rien n'est redemandé avant.
 - Seuls les titres ajoutés depuis Unisson se réordonnent dans la file. Spotify ne permet pas de toucher à la suite d'un album ou d'une playlist.
 - L'usage doit rester personnel : les règles de Spotify interdisent tout service commercial bâti sur son lecteur, et elles ne tranchent pas clairement le cas de l'écoute synchronisée.
 - Pas de clips musicaux : leur vidéo est protégée et ne se lit que dans l'application de Spotify.

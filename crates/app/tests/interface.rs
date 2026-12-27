@@ -1111,3 +1111,50 @@ fn ouvre_un_titre_et_un_episode() {
     window.until("suggestions", |window| window.state().plan.len() > 3);
     window.capture("119-aleatoire-intelligente");
 }
+
+#[test]
+fn rouvre_sans_rien_redemander_et_annonce_les_pauses() {
+    let world = World::new();
+    drop(inside(&world, "lea"));
+    let api = || {
+        world
+            .spotify
+            .calls()
+            .iter()
+            .filter(|call| {
+                ["me", "search", "artists", "tracks", "shows"]
+                    .iter()
+                    .any(|path| call.split(' ').nth(2).is_some_and(|called| called.split('/').next() == Some(path)))
+            })
+            .count()
+    };
+    let visit = |world: &World| {
+        let before = api();
+        let mut window = Window::open(world.stranger("lea").core);
+        window.see("Reprendre l'écoute");
+        for _ in 0..4 {
+            window.scroll(700.0);
+            window.settle();
+        }
+        window.see("Tendances de la semaine");
+        (window, api() - before)
+    };
+    let (window, first) = visit(&world);
+    drop(window);
+    let (window, second) = visit(&world);
+    drop(window);
+    println!("demandes : {first} au premier lancement, {second} au suivant");
+    assert!(second * 4 < first, "{second} demandes pour rouvrir, contre {first} la première fois");
+
+    world.spotify.exhaust("search", 81_488);
+    let mut window = Window::open(world.stranger("lea").core);
+    window.see("Reprendre l'écoute");
+    window.write("Rechercher", "jamais cherché");
+    window.until("refus lisible", |window| window.harness.query_by_label_contains("22 h 39").is_some());
+    window.capture("150-recherche-en-pause");
+    drop(window);
+    let mut window = Window::open(world.stranger("lea").core);
+    window.until("pause annoncée", |window| window.harness.query_by_label_contains("Spotify limite les demandes").is_some());
+    window.see("Reprendre l'écoute");
+    window.capture("151-accueil-en-pause");
+}
