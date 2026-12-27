@@ -50,6 +50,8 @@ const EPISODES: [&str; 5] =
 const PLAYLISTS: [&str; 7] =
     ["Route de nuit", "Pour cuisiner", "Matins lents", "Été en boucle", "Concentration", "À faire écouter à Tom", "Vieux disques"];
 const PLAYLIST_TRACKS: usize = 24;
+/// Liste que Spotify montre, mais refuse de lancer depuis une autre application.
+pub const LOCKED: &str = "spotify:playlist:p000000000000000000099";
 /// Identifiant d'une enceinte connectée au même compte.
 pub const SPEAKER: &str = "salon";
 
@@ -162,6 +164,8 @@ struct Changed {
     names: HashMap<usize, String>,
     lists: HashMap<usize, Vec<String>>,
     saved: HashSet<String>,
+    /// Titres likés au départ, qui ne le sont plus.
+    unliked: HashSet<String>,
 }
 
 impl Changed {
@@ -199,6 +203,8 @@ struct Shared {
     changed: Mutex<Changed>,
     speakers: Mutex<HashMap<String, Speaker>>,
     chats: Chats,
+    /// Comptes qui ont retiré leur accès à l'application.
+    revoked: Mutex<HashSet<String>>,
 }
 
 /// Lien d'invitation de ce Jam.
@@ -226,6 +232,7 @@ impl Spotify {
             changed: Mutex::default(),
             speakers: Mutex::default(),
             chats: Chats::default(),
+            revoked: Mutex::default(),
         });
         let router = Router::new()
             .route("/api/token", post(token))
@@ -265,6 +272,11 @@ impl Spotify {
     /// La messagerie, vue par ceux qui n'ont que l'application de Spotify.
     pub fn chats(&self) -> &Chats {
         &self.shared.chats
+    }
+
+    /// Ce compte retire à l'application l'accès qu'il lui avait donné.
+    pub fn revoke(&self, name: &str) {
+        self.shared.revoked.lock().unwrap().insert(name.to_owned());
     }
 
     pub fn end_jam(&self) {
@@ -475,10 +487,13 @@ async fn metadata(Path(gid): Path<String>) -> Response {
     }
 }
 
-async fn token(body: String) -> Json<Value> {
+async fn token(State(shared): State<Arc<Shared>>, body: String) -> Response {
     let field = |name: &str| body.split('&').find_map(|part| part.strip_prefix(&format!("{name}="))).map(str::to_owned);
     let name = field("code").or_else(|| Some(field("refresh_token")?.trim_start_matches("refresh-").to_owned())).unwrap();
-    Json(json!({ "access_token": format!("token-{name}"), "expires_in": 3600, "refresh_token": format!("refresh-{name}") }))
+    if shared.revoked.lock().unwrap().contains(&name) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_grant" }))).into_response();
+    }
+    Json(json!({ "access_token": format!("token-{name}"), "expires_in": 3600, "refresh_token": format!("refresh-{name}") })).into_response()
 }
 
 async fn lyrics() -> Json<Value> {
@@ -524,6 +539,9 @@ async fn api(
     let Some(name) = headers.get("authorization").and_then(|value| value.to_str().ok()?.strip_prefix("Bearer token-")) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    if shared.revoked.lock().unwrap().contains(name) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let path = uri.path().trim_start_matches("/v1/");
     shared.calls.lock().unwrap().push(format!("{name} {method} {path}"));
     let parts: Vec<&str> = path.split('/').collect();
@@ -571,7 +589,8 @@ fn read(shared: &Shared, name: &str, parts: &[&str], query: &HashMap<String, Str
         ["me", "top", "artists"] => page((0..7).map(|number| catalog.artist(number)).collect()),
         ["me", "playlists"] => page(catalog.playlists(name, &changed)),
         ["me", "tracks"] => {
-            page(catalog.tracks(0..LIKED).into_iter().map(|track| json!({ "track": track, "added_at": "2026-10-02T08:00:00Z" })).collect())
+            let liked = (0..LIKED).filter(|number| !changed.unliked.contains(&self::uri(*number)));
+            page(catalog.tracks(liked).into_iter().map(|track| json!({ "track": track, "added_at": "2026-10-02T08:00:00Z" })).collect())
         }
         ["me", "albums"] => page((0..5).map(|number| json!({ "album": catalog.album(number) })).collect()),
         ["me", "shows"] => page((0..3).map(|number| json!({ "show": catalog.show('s', number) })).collect()),
@@ -669,8 +688,14 @@ fn write(shared: &Shared, name: &str, method: &Method, parts: &[&str], query: &H
             let moved = list.remove(from);
             list.insert(if before > from { before - 1 } else { before }, moved);
         }
-        ("PUT", ["me", "library"]) => changed.saved.extend(query["uris"].split(',').map(str::to_owned)),
-        ("DELETE", ["me", "library"]) => changed.saved.retain(|uri| !query["uris"].split(',').any(|gone| gone == uri)),
+        ("PUT", ["me", "library"]) => {
+            changed.saved.extend(query["uris"].split(',').map(str::to_owned));
+            changed.unliked.retain(|uri| !query["uris"].split(',').any(|back| back == uri));
+        }
+        ("DELETE", ["me", "library"]) => {
+            changed.saved.retain(|uri| !query["uris"].split(',').any(|gone| gone == uri));
+            changed.unliked.extend(query["uris"].split(',').map(str::to_owned));
+        }
         ("PUT", ["me", "player"]) => {
             if order["device_ids"][0] == SPEAKER {
                 let player = shared.players.lock().unwrap().get(name).cloned();
@@ -682,7 +707,7 @@ fn write(shared: &Shared, name: &str, method: &Method, parts: &[&str], query: &H
             } else if let Some(speaker) = speakers.remove(name)
                 && let Some(player) = shared.players.lock().unwrap().get(name)
             {
-                player.load(vec![speaker.item], 0, Duration::from_secs(30));
+                player.load(vec![speaker.item], None, 0, Duration::from_secs(30));
             }
         }
         ("PUT" | "POST", ["me", "player", order_name]) if query.get("device_id").is_some_and(|device| device == SPEAKER) => {
@@ -704,6 +729,7 @@ fn write(shared: &Shared, name: &str, method: &Method, parts: &[&str], query: &H
                 player.enqueue(shared.catalog.item(&query["uri"]));
             }
         }
+        ("PUT", ["me", "player", "play"]) if order["context_uri"] == LOCKED => return None,
         ("PUT", ["me", "player", "play"]) => {
             speakers.remove(name);
             play(shared, &mut changed, name, order);
@@ -722,6 +748,7 @@ fn play(shared: &Shared, changed: &mut Changed, name: &str, order: &Value) {
         (None, Some(context)) if context.contains(":show:") => {
             (0..5).map(|number| format!("spotify:episode:{}", id('e', number))).collect()
         }
+        (None, Some(context)) if context.ends_with(":collection") => (0..LIKED).map(uri).collect(),
         _ => (0..PLAYLIST_TRACKS).map(uri).collect(),
     };
     let tracks: Vec<Value> = uris.iter().map(|uri| shared.catalog.item(uri)).collect();
@@ -729,7 +756,7 @@ fn play(shared: &Shared, changed: &mut Changed, name: &str, order: &Value) {
     let position = Duration::from_millis(order["position_ms"].as_u64().unwrap_or(0));
     let player = shared.players.lock().unwrap().get(name).cloned();
     if let Some(player) = player {
-        player.load(tracks, start, position);
+        player.load(tracks, order["context_uri"].as_str().map(str::to_owned), start, position);
     }
 }
 

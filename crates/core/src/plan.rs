@@ -91,12 +91,19 @@ impl Plan {
         Arc::make_mut(&mut self.items).retain(|item| item.id != id);
     }
 
-    /// Avance jusqu'à ce titre, qui sort de la file avec ceux d'avant. Rend aussi combien Spotify en avait déjà.
-    pub fn jump(&mut self, id: u64) -> Option<(Track, usize)> {
+    /// Avance jusqu'à ce titre, qui sort de la file avec ceux d'avant. Rend tout ce qui sort : le titre voulu est le dernier.
+    pub fn jump(&mut self, id: u64) -> Option<Vec<Planned>> {
         let at = self.items.iter().position(|item| item.id == id && !item.sent)?;
-        let sent = self.sent();
-        let track = Arc::make_mut(&mut self.items).drain(..=at).next_back()?.track;
-        Some((track, sent))
+        Some(Arc::make_mut(&mut self.items).drain(..=at).collect())
+    }
+
+    /// Remet à leur place des titres sortis pour rien.
+    pub fn restore(&mut self, items: Vec<Planned>) {
+        let (sent, waiting): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.sent);
+        let at = self.sent();
+        let items = Arc::make_mut(&mut self.items);
+        items.splice(at..at, waiting);
+        items.splice(0..0, sent);
     }
 
     /// Place un titre avant un autre, ou à la fin. Un titre automatique déplacé devient un choix.
@@ -202,9 +209,11 @@ mod tests {
         let mut plan = Plan::default();
         plan.last(["a", "b", "c", "d"].map(track));
         plan.send();
-        let (jumped, sent) = plan.jump(id(&plan, "c")).unwrap();
-        assert_eq!((jumped.name.as_str(), sent, names(&plan).as_str()), ("c", 1, "d"));
+        let out = plan.jump(id(&plan, "c")).unwrap();
+        assert_eq!((out.last().unwrap().track.name.as_str(), names(&plan).as_str()), ("c", "d"));
+        plan.restore(out);
+        assert_eq!((names(&plan).as_str(), plan.sent()), ("abcd", 1), "un refus de Spotify ne perd rien");
         plan.clear();
-        assert!(plan.is_empty());
+        assert_eq!(names(&plan), "a", "Spotify le jouera quoi qu'il arrive");
     }
 }

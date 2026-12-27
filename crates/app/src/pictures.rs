@@ -9,6 +9,8 @@ use unisson_core::{Core, Remote};
 /// Envoyer trop d'images d'un coup à la carte graphique ferait sauter une image de l'interface.
 const UPLOADS_PER_FRAME: usize = 3;
 const FADE: f64 = 0.18;
+/// Une image qui n'est pas venue est redemandée après ce délai, si on la voit encore.
+const RETRY: f64 = 30.0;
 /// Au-delà, les images qui n'ont pas servi depuis longtemps sont oubliées.
 const KEPT: usize = 400;
 
@@ -30,7 +32,7 @@ pub struct Decoded {
 enum Entry {
     Loading(Remote<Decoded>),
     Ready { texture: TextureHandle, tone: Color32, since: f64 },
-    Missing,
+    Missing { since: f64 },
 }
 
 pub struct Shown {
@@ -65,10 +67,15 @@ impl Pictures {
         let (entry, used) =
             self.entries.entry(key).or_insert_with(|| (Entry::Loading(core.image(url, move |bytes| decode(bytes, size))), now));
         *used = now;
+        if let Entry::Missing { since } = entry
+            && now - *since > RETRY
+        {
+            *entry = Entry::Loading(core.image(url, move |bytes| decode(bytes, size)));
+        }
         if let Entry::Loading(remote) = entry {
             match remote.get() {
                 None => return None,
-                Some(Err(_)) => *entry = Entry::Missing,
+                Some(Err(_)) => *entry = Entry::Missing { since: now },
                 Some(Ok(_)) if self.uploads >= UPLOADS_PER_FRAME => {
                     ctx.request_repaint();
                     return None;

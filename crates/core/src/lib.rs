@@ -64,7 +64,7 @@ use crate::social::Link;
 pub use crate::social::Status as LinkStatus;
 use crate::spotify::Auth;
 pub use crate::spotify::model;
-pub use crate::spotify::{Api, RepeatMode};
+pub use crate::spotify::{Api, LIKED, RepeatMode};
 use crate::spotify_jam::Door;
 pub use crate::spotify_jam::{
     Ask as SpotifyJamAsk, Chat as SpotifyChat, ChatAsk, ChatBody, ChatMessage, ChatTarget, Chats as SpotifyChats,

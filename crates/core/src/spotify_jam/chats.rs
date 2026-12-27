@@ -1,5 +1,7 @@
 //! Les messages privés de Spotify : on y écrit à des gens qui n'ont que son application.
 
+use std::collections::HashSet;
+
 use tokio::time::{Duration, Instant};
 
 use super::wire::{self, Id};
@@ -418,6 +420,7 @@ impl Jams {
         };
         let mut messages: Vec<ChatMessage> = nodes.into_iter().rev().filter_map(|node| message(node, &me)).collect();
         messages.sort_by_key(|message| message.at);
+        self.learn(authors(&messages), shares(&messages)).await;
         for message in &mut messages {
             self.name_message(message).await;
         }
@@ -458,8 +461,12 @@ impl Jams {
                 return Ok(());
             }
         };
+        let raw: Vec<_> = raw.into_iter().filter_map(|entry| chat(entry, &me)).collect();
+        let last = || raw.iter().filter_map(|(chat, _)| chat.last.as_ref());
+        let people = raw.iter().flat_map(|(_, others)| others.iter().take(4).cloned()).chain(authors(last())).collect();
+        self.learn(people, shares(last())).await;
         let mut chats = Vec::new();
-        for (mut chat, others) in raw.into_iter().filter_map(|entry| chat(entry, &me)) {
+        for (mut chat, others) in raw {
             let mut names = Vec::new();
             for user in others.iter().take(4) {
                 let person = self.person(user).await;
@@ -498,6 +505,18 @@ impl Jams {
         }
         self.reading.announced = Some(newest.max(self.reading.announced.unwrap_or(0)));
     }
+}
+
+fn authors<'a>(messages: impl IntoIterator<Item = &'a ChatMessage>) -> HashSet<String> {
+    messages.into_iter().filter(|message| !message.mine && !message.author.is_empty()).map(|message| message.author.clone()).collect()
+}
+
+fn shares<'a>(messages: impl IntoIterator<Item = &'a ChatMessage>) -> HashSet<String> {
+    let share = |message: &ChatMessage| match &message.body {
+        ChatBody::Share { uri, .. } => Some(uri.clone()),
+        _ => None,
+    };
+    messages.into_iter().filter_map(share).collect()
 }
 
 fn decode<T: prost::Message + Default>(bytes: &[u8]) -> Result<T> {

@@ -1,8 +1,8 @@
 //! Les réglages du son : qualité, volume égal, égaliseur, fondu.
 
 use eframe::egui::{
-    CursorIcon, Event, EventFilter, Key, Mesh, Popup, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, WidgetInfo, lerp, pos2,
-    remap, vec2,
+    Align2, CursorIcon, Event, EventFilter, Key, Mesh, Popup, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, WidgetInfo, lerp,
+    pos2, remap, vec2,
 };
 use unisson_core::{BANDS, Level, Quality};
 
@@ -106,7 +106,7 @@ impl SoundSettings {
         let seconds = seconds(shown);
         let text = if seconds == 0 { "Aucun".to_owned() } else { format!("{seconds} s") };
         let (id, rect) = ui.allocate_space(vec2(230.0, 34.0));
-        widgets::paint_line(ui, pos2(rect.right() - 48.0, rect.center().y), &text, strong(13.5), TEXT, 48.0);
+        ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, &text, strong(13.5), TEXT);
         let track = rect.with_max_x(rect.right() - 62.0);
         let slider = Slider { label: "Fondu enchaîné", spoken: text, value: shown, step: 1.0 / f32::from(LONGEST_FADE), enabled: true };
         let slid = slider.show(ui, track, id);

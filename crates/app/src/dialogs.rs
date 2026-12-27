@@ -218,15 +218,13 @@ impl Dialog {
                 if retry {
                     *self = Self::credits(cx, &track.clone());
                 }
-                ui.add_space(8.0);
-                button(ui, "Fermer", Tone::Quiet).clicked()
+                close(ui)
             }
             Self::Palette(palette) => palette.ui(ui, cx),
             Self::EditPlaylist(editing) => editing.ui(ui, cx),
             Self::Shortcuts => {
                 shortcuts(ui);
-                ui.add_space(8.0);
-                button(ui, "Fermer", Tone::Quiet).clicked()
+                close(ui)
             }
             Self::PickPlaylist { tracks, name, playlists } => {
                 let mut done = false;
@@ -383,6 +381,12 @@ impl Editing {
         })
         .inner
     }
+}
+
+/// Bouton « Fermer », en bas à droite comme ceux des autres boîtes.
+fn close(ui: &mut Ui) -> bool {
+    ui.add_space(8.0);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| button(ui, "Fermer", Tone::Quiet).clicked()).inner
 }
 
 fn folder_form(ui: &mut Ui, name: &mut String, action: &str) -> bool {

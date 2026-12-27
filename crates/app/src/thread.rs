@@ -104,7 +104,10 @@ impl ThreadView {
             let mut day = None;
             for (index, message) in thread.messages.iter().enumerate() {
                 day_line(ui, &mut day, message.at);
-                let last = thread.messages.get(index + 1).is_none_or(|next| next.from != message.from || next.at - message.at > 5 * 60_000);
+                let last = thread
+                    .messages
+                    .get(index + 1)
+                    .is_none_or(|next| next.from != message.from || next.at.saturating_sub(message.at) > 5 * 60_000);
                 bubble(ui, cx, message, message.from == cx.state.social.my_id(), last);
             }
             ui.add_space(6.0);

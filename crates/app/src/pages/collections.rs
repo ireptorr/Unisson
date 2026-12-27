@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use eframe::egui::{Direction, Frame, Label, Margin, Popup, Rect, RichText, Shape, Ui, pos2, vec2};
 use unisson_core::model::{Album as AlbumData, Card, Group, Kind, Named, Page, Playlist as PlaylistData, Track};
-use unisson_core::{ArtistMore, Command, Remote, SpotifyJamStep};
+use unisson_core::{ArtistMore, Command, LIKED, Remote, SpotifyJamStep};
 
 use super::Chunks;
-use crate::cards::{LIKED, action_row, big_name, card_menu, cards, page_head};
+use crate::cards::{action_row, big_name, card_menu, cards, page_head};
 use crate::cx::Cx;
 use crate::dialogs::Dialog;
 use crate::format::{big, count, iso_date, long_duration};
@@ -22,7 +22,8 @@ use crate::widgets::{self, Tone, button, chip, empty, heading, heading_more, loa
 /// Bouton d'enregistrement : il se tait tant qu'on ne sait pas si l'élément est déjà gardé.
 pub struct Saved {
     remote: Remote<Vec<bool>>,
-    changed: Option<bool>,
+    /// Choix fait ici, montré sans attendre, et le nombre de refus de Spotify à ce moment-là.
+    changed: Option<(bool, u64)>,
 }
 
 impl Saved {
@@ -32,7 +33,9 @@ impl Saved {
 
     fn ui(&mut self, ui: &mut Ui, cx: &Cx, card: &Card, on: &str, off: &str) {
         let known = self.remote.get().and_then(Result::ok).and_then(|saved| saved.first().copied());
-        let Some(saved) = self.changed.or(known) else { return };
+        let Some(saved) = self.changed.filter(|(_, refusals)| *refusals == cx.state.refusals).map(|(saved, _)| saved).or(known) else {
+            return;
+        };
         let clicked = if card.kind == Kind::Artist {
             button(ui, if saved { on } else { off }, Tone::Quiet).clicked()
         } else {
@@ -41,7 +44,7 @@ impl Saved {
             widgets::IconButton::new(icon, label).size(28.0).lit(saved, music()).show(ui, rect.center(), id).clicked()
         };
         if clicked {
-            self.changed = Some(!saved);
+            self.changed = Some((!saved, cx.state.refusals));
             cx.send(Command::Save { uri: card.uri.clone(), name: card.name.clone(), saved: !saved });
         }
     }
@@ -205,7 +208,8 @@ impl Playlist {
             kind,
             |ui, _| soft(ui, &facts(&meta)),
             |ui, cx| {
-                play_buttons(ui, cx, &tracks.items, Some(&card.uri));
+                let empty = tracks.complete() && tracks.items.is_empty();
+                ui.add_enabled_ui(!empty, |ui| play_buttons(ui, cx, &tracks.items, Some(&card.uri)));
                 if playlist.mine {
                     if round_button(ui, icons::PENCIL, "Modifier la playlist", false, SOFT).clicked() {
                         cx.open(Dialog::edit_playlist(playlist));
@@ -344,16 +348,24 @@ pub struct Liked {
     tracks: Chunks<Track>,
     table: Table,
     seen: u64,
+    /// Cœurs changés ailleurs dans l'interface, déjà pris en compte.
+    hearts: u64,
 }
 
 impl Liked {
     pub fn new(cx: &Cx) -> Self {
-        Self { tracks: Chunks::default(), table: Table::default(), seen: cx.state.library }
+        Self { tracks: Chunks::default(), table: Table::default(), seen: cx.state.library, hearts: cx.hearts.changes() }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         if std::mem::replace(&mut self.seen, cx.state.library) != cx.state.library {
-            self.tracks.reload();
+            self.tracks.reload_top(|a, b| a.uri == b.uri);
+        }
+        if std::mem::replace(&mut self.hearts, cx.hearts.changes()) != cx.hearts.changes()
+            && self.tracks.items.iter().any(|track| cx.hearts.gone(&track.uri))
+        {
+            // Un cœur retiré sort le titre de la liste sans attendre Spotify.
+            self.tracks.remove(|track| cx.hearts.gone(&track.uri));
         }
         let core = cx.core;
         let load = |at| -> Remote<Page<Track>> { core.fetch(move |api| async move { api.liked(at).await }) };
@@ -375,7 +387,8 @@ impl Liked {
             "Playlist",
             |ui, _| soft(ui, &facts(&[who, many])),
             |ui, cx| {
-                play_buttons(ui, cx, &self.tracks.items, None);
+                let empty = self.tracks.complete() && self.tracks.items.is_empty();
+                ui.add_enabled_ui(!empty, |ui| play_buttons(ui, cx, &self.tracks.items, Some(LIKED)));
                 right(ui, |ui| self.table.tools(ui, cx));
             },
         );
@@ -386,7 +399,7 @@ impl Liked {
         if self.tracks.items.is_empty() {
             return empty(ui, "Rien ici pour l'instant", "Le cœur, à côté du titre en lecture, les garde ici.");
         }
-        if let Some(change) = self.table.show(ui, cx, &mut self.tracks, None, Origin::Liked, load) {
+        if let Some(change) = self.table.show(ui, cx, &mut self.tracks, Some(LIKED), Origin::Liked, load) {
             apply(&mut self.tracks, change);
         }
     }

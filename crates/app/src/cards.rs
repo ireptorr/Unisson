@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CursorIcon, Id, Popup, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use unisson_core::model::{Card, Kind, Named};
-use unisson_core::{Command, Folder, RadioSeed};
+use unisson_core::{Command, Folder, LIKED, RadioSeed};
 
 use crate::cx::Cx;
 use crate::dialogs::Dialog;
@@ -23,6 +23,24 @@ const PAD: f32 = 12.0;
 
 pub fn play_card(cx: &Cx, card: &Card) {
     cx.send(Command::PlayAll { tracks: Arc::from([]), context: Some(card.uri.clone()) });
+}
+
+/// Si cette liste est celle qui joue, et si le son sort.
+#[derive(Clone, Copy)]
+pub struct Heard {
+    pub here: bool,
+    pub running: bool,
+}
+
+pub fn heard(cx: &Cx, uri: &str) -> Heard {
+    let player = &cx.state.player;
+    let here = player.context.as_deref() == Some(uri) && player.track.is_some();
+    Heard { here, running: here && !player.paused }
+}
+
+/// Le bouton de lecture d'une liste : il met en pause et reprend celle qui joue, et lance les autres.
+pub fn play_or_pause(cx: &Cx, uri: &str) {
+    cx.send(if heard(cx, uri).here { Command::Toggle } else { Command::PlayAll { tracks: Arc::from([]), context: Some(uri.to_owned()) } });
 }
 
 /// Radio à partir d'une carte.
@@ -161,7 +179,7 @@ fn card(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, card: &Card) {
     widgets::paint_line(ui, pos2(art.left(), art.bottom() + 42.0), detail, body(13.5), SOFT, side);
 
     let center = art.right_bottom() - vec2(28.0, 28.0 - 8.0 * (1.0 - hover));
-    let playing = cx.state.player.context.as_ref() == Some(&card.uri) && !cx.state.player.paused;
+    let playing = heard(cx, &card.uri).running;
     let label = if playing { format!("Mettre {} en pause", card.name) } else { format!("Lire {}", card.name) };
     let play = ui.scope(|ui| {
         let shown = hover.max(if playing || ui.memory(|memory| memory.has_focus(id.with("lire"))) { 1.0 } else { 0.0 });
@@ -169,7 +187,7 @@ fn card(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, card: &Card) {
         widgets::play_circle(ui, center, 22.0, id.with("lire"), &label, playing)
     });
     if play.inner.clicked() {
-        if playing { cx.send(Command::Toggle) } else { play_card(cx, card) }
+        play_or_pause(cx, &card.uri);
     } else if open.clicked() {
         cx.go(card_route(card));
     }
@@ -284,9 +302,6 @@ pub fn big_name(ui: &Ui, text: &str, width: f32) -> Arc<eframe::egui::Galley> {
     }
     widgets::rows(ui, text, title(36.0), TEXT, width, 2)
 }
-
-/// Adresse inventée pour l'en-tête des titres likés, qui n'ont pas de pochette.
-pub const LIKED: &str = "spotify:collection:tracks";
 
 /// Pochette et titre en haut d'une page, sur un halo de la couleur de la pochette, puis la rangée des actions.
 pub fn page_head(

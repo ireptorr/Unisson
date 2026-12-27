@@ -7,11 +7,12 @@ use eframe::egui::{
     pos2, vec2,
 };
 use unisson_core::model::{Card, Kind};
-use unisson_core::{Command, Folder, LibrarySort, LibraryView};
+use unisson_core::{Command, Folder, LIKED, LibrarySort, LibraryView};
 
-use crate::cards::{card_menu, card_route, picture, play_card, put_in_folder};
+use crate::cards::{Heard, card_menu, card_route, heard, picture, play_card, play_or_pause, put_in_folder};
 use crate::cx::{Cx, Dragged};
 use crate::dialogs::Dialog;
+use crate::format::plain;
 use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
@@ -48,7 +49,7 @@ const VIEWS: [(LibraryView, char, &str); 3] = [
 #[derive(Clone, PartialEq)]
 struct Made {
     revisions: [u64; 5],
-    recent: usize,
+    recent: Arc<Vec<String>>,
     filter: Option<Kind>,
     mine: bool,
     text: String,
@@ -104,11 +105,10 @@ impl Sidebar {
         let preferences = &cx.state.session.preferences;
         let made = Made {
             revisions: FILTERS.map(|(kind, _)| shelf.of(kind).revision),
-            // L'adresse du partage suffit : l'historique est remplacé en entier à chaque lecture.
-            recent: Arc::as_ptr(&cx.state.recent) as usize,
+            recent: Arc::clone(&cx.state.recent),
             filter: self.filter,
             mine: self.mine,
-            text: self.text.trim().to_lowercase(),
+            text: plain(self.text.trim()),
             sort: preferences.library_sort,
             pins: preferences.pins.clone(),
             folders: preferences.folders.clone(),
@@ -123,7 +123,7 @@ impl Sidebar {
             cards.retain(|card| me.as_ref().is_some_and(|me| card.detail == *me));
         }
         if !made.text.is_empty() {
-            cards.retain(|card| card.name.to_lowercase().contains(&made.text) || card.detail.to_lowercase().contains(&made.text));
+            cards.retain(|card| plain(&card.name).contains(&made.text) || plain(&card.detail).contains(&made.text));
         }
         match made.sort {
             // À égalité, l'ordre de Spotify reste : il est déjà du plus récent au plus ancien.
@@ -132,8 +132,8 @@ impl Sidebar {
                 cards.sort_by_cached_key(rank);
             }
             LibrarySort::Added => {}
-            LibrarySort::Name => cards.sort_by_cached_key(|card| card.name.to_lowercase()),
-            LibrarySort::Creator => cards.sort_by_cached_key(|card| (card.detail.to_lowercase(), card.name.to_lowercase())),
+            LibrarySort::Name => cards.sort_by_cached_key(|card| plain(&card.name)),
+            LibrarySort::Creator => cards.sort_by_cached_key(|card| (plain(&card.detail), plain(&card.name))),
         }
         self.view = arranged(cards, &made);
         self.made = Some(made);
@@ -146,7 +146,7 @@ impl Sidebar {
         let narrow = area.width() <= NARROW;
         self.head(ui, cx, narrow, forced);
         if !narrow {
-            self.filters(ui);
+            self.filters(ui, cx.look.panel);
             self.tools(ui, cx);
         }
         let view = std::mem::take(&mut self.view);
@@ -204,8 +204,8 @@ impl Sidebar {
         menu(Popup::menu(&create), |ui| create_menu(ui, cx));
     }
 
-    fn filters(&mut self, ui: &mut Ui) {
-        ScrollArea::horizontal().id_salt("filtres").auto_shrink([false, true]).show(ui, |ui| {
+    fn filters(&mut self, ui: &mut Ui, panel: Color32) {
+        widgets::sideways(ui, "filtres", panel, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 ui.set_min_height(36.0);
@@ -386,6 +386,15 @@ impl Item {
         }
     }
 
+    /// Adresse à lancer. Les épisodes gardés et les dossiers n'en ont pas.
+    fn uri(&self) -> Option<&str> {
+        match self {
+            Self::Fixed(Route::Liked) => Some(LIKED),
+            Self::Card { card, .. } => Some(&card.uri),
+            Self::Fixed(_) | Self::Folder { .. } => None,
+        }
+    }
+
     fn detail(&self) -> String {
         match self {
             Self::Fixed(_) => "Playlist".to_owned(),
@@ -490,12 +499,11 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, base: Id, item: &Item, shape: Shape
     open.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     let frame = background(ui, rect, id, item.route().as_ref() == Some(route), open.contains_pointer());
     widgets::focus_ring(ui, &open, frame, 8);
-    let (card, pinned, inside) = match item {
-        Item::Card { card, pinned, inside } => (Some(card), *pinned, *inside),
-        _ => (None, matches!(item, Item::Fixed(_)), false),
+    let (pinned, inside) = match item {
+        Item::Card { pinned, inside, .. } => (*pinned, *inside),
+        _ => (matches!(item, Item::Fixed(_)), false),
     };
-    let playing = card.is_some_and(|card| cx.state.player.context.as_ref() == Some(&card.uri));
-    let running = playing && !cx.state.player.paused;
+    let Heard { here: playing, running } = item.uri().map_or(Heard { here: false, running: false }, |uri| heard(cx, uri));
     let ink = if playing { music() } else { TEXT };
     let y = rect.center().y;
     let indent = if inside && !shape.narrow { 16.0 } else { 0.0 };
@@ -505,8 +513,8 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, base: Id, item: &Item, shape: Shape
         let x = if shape.narrow { rect.center().x } else { left + ART / 2.0 };
         let art = Rect::from_center_size(pos2(x, y), vec2(ART, ART));
         item.picture(ui, cx, art, Size::Small);
-        if let Some(card) = card.filter(|_| !shape.narrow && open.contains_pointer()) {
-            lit = cover_play(ui, cx, art, id, card, running);
+        if let Some(uri) = item.uri().filter(|_| !shape.narrow && open.contains_pointer()) {
+            lit = cover_play(ui, cx, art, id, item, uri, running);
         } else if shape.narrow && playing {
             ui.painter().rect_stroke(art, 8, Stroke::new(2.0, music()), StrokeKind::Outside);
         }
@@ -550,16 +558,17 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, base: Id, item: &Item, shape: Shape
 }
 
 /// Lecture depuis la pochette survolée. `Some(true)` si le clic a été pris.
-fn cover_play(ui: &Ui, cx: &Cx, art: Rect, id: Id, card: &Card, running: bool) -> Option<bool> {
-    let label = if running { format!("Mettre {} en pause", card.name) } else { format!("Lancer {}", card.name) };
+fn cover_play(ui: &Ui, cx: &Cx, art: Rect, id: Id, item: &Item, uri: &str, running: bool) -> Option<bool> {
+    let label = if running { format!("Mettre {} en pause", item.name()) } else { format!("Lancer {}", item.name()) };
     let play = ui.interact(art, id.with("lire"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     play.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     let dark = Color32::from_black_alpha(if play.hovered() { 170 } else { 120 });
-    ui.painter().rect_filled(art, if card.kind == Kind::Artist { art.width() / 2.0 } else { 7.0 }, dark);
+    let round = matches!(item, Item::Card { card, .. } if card.kind == Kind::Artist);
+    ui.painter().rect_filled(art, if round { art.width() / 2.0 } else { 7.0 }, dark);
     paint_icon(ui, art.center(), if running { icons::PAUSE_FILLED } else { icons::PLAY_FILLED }, 19.0, TEXT);
     let clicked = play.on_hover_text(label).clicked();
     if clicked {
-        if running { cx.send(Command::Toggle) } else { play_card(cx, card) }
+        play_or_pause(cx, uri);
     }
     Some(clicked)
 }
@@ -586,16 +595,15 @@ fn grid(ui: &mut Ui, cx: &mut Cx, base: Id, view: &[Item], route: &Route) {
             widgets::focus_ring(ui, &open, tile, 8);
             let art = Rect::from_min_size(tile.min + vec2(8.0, 8.0), vec2(cell - 16.0, cell - 16.0));
             item.picture(ui, cx, art, Size::Medium);
-            let card = if let Item::Card { card, .. } = item { Some(card) } else { None };
-            let playing = card.is_some_and(|card| cx.state.player.context.as_ref() == Some(&card.uri));
+            let playing = item.uri().is_some_and(|uri| heard(cx, uri).here);
             let mut taken = false;
-            if let Some(card) = card.filter(|_| open.contains_pointer()) {
+            if let Some(uri) = item.uri().filter(|_| open.contains_pointer()) {
                 let running = playing && !cx.state.player.paused;
-                let label = if running { format!("Mettre {} en pause", card.name) } else { format!("Lancer {}", card.name) };
+                let label = if running { format!("Mettre {} en pause", item.name()) } else { format!("Lancer {}", item.name()) };
                 let center = art.right_bottom() - vec2(21.0, 21.0);
                 taken = widgets::play_circle(ui, center, 17.0, id.with("lire"), &label, running).clicked();
                 if taken {
-                    if running { cx.send(Command::Toggle) } else { play_card(cx, card) }
+                    play_or_pause(cx, uri);
                 }
             }
             let ink = if playing { music() } else { TEXT };
@@ -653,7 +661,7 @@ mod tests {
             |name: &str, items: &[&str], open| Folder { name: name.into(), items: items.iter().map(|item| uri(item)).collect(), open };
         let mut made = Made {
             revisions: [0; 5],
-            recent: 0,
+            recent: Arc::default(),
             filter: None,
             mine: false,
             text: String::new(),

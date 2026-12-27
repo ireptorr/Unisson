@@ -216,6 +216,28 @@ pub fn chip(ui: &mut Ui, text: &str, on: bool) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Rangée qui défile de côté quand elle déborde, à la molette aussi. Elle s'efface dans `ground` là où il en reste.
+pub fn sideways(ui: &mut Ui, salt: &str, ground: Color32, content: impl FnOnce(&mut Ui)) {
+    const FADE: f32 = 34.0;
+    let shown = ui
+        .scope(|ui| {
+            ui.style_mut().always_scroll_the_only_direction = true;
+            let bar = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+            egui::ScrollArea::horizontal().id_salt(salt).auto_shrink([false, true]).scroll_bar_visibility(bar).show(ui, content)
+        })
+        .inner;
+    let (view, clear) = (shown.inner_rect, Color32::from_rgba_unmultiplied(ground.r(), ground.g(), ground.b(), 0));
+    let left = shown.state.clamped_offset().x;
+    let right = shown.content_size.x - view.width() - left;
+    for (hidden, rect, colors) in
+        [(left, view.with_max_x(view.left() + FADE), [ground, clear]), (right, view.with_min_x(view.right() - FADE), [clear, ground])]
+    {
+        if hidden > 1.0 {
+            ui.painter().add(egui::Shape::gradient_rect(rect, egui::Direction::LeftToRight, colors));
+        }
+    }
+}
+
 /// Titre de section avec un lien vers la suite.
 pub fn heading_more(ui: &mut Ui, text: &str, more: &str) -> bool {
     let top = ui.cursor().top();
@@ -464,12 +486,12 @@ pub fn paint_cover(ui: &Ui, cx: &mut Cx, rect: Rect, url: Option<&str>, size: Si
 }
 
 /// Photo large, recadrée par le haut pour garder les visages.
-pub fn banner(ui: &Ui, cx: &mut Cx, rect: Rect, url: Option<&str>, radius: f32) {
+pub fn banner(ui: &Ui, cx: &mut Cx, rect: Rect, url: Option<&str>, radius: impl Into<CornerRadius>) {
+    let radius = radius.into();
     let shown = url.and_then(|url| cx.pictures.wide(ui.ctx(), cx.core, url, rect.width() / rect.height()));
-    ui.painter().rect_filled(rect, CornerRadius::same(round(radius)), RAISED);
+    ui.painter().rect_filled(rect, radius, RAISED);
     let Some(shown) = shown else { return };
-    let shape =
-        egui::epaint::RectShape::filled(rect, CornerRadius::same(round(radius)), Color32::from_white_alpha(round(shown.alpha * 255.0)));
+    let shape = egui::epaint::RectShape::filled(rect, radius, Color32::from_white_alpha(round(shown.alpha * 255.0)));
     ui.painter().add(shape.with_texture(shown.texture, shown.uv));
 }
 

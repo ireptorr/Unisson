@@ -26,6 +26,8 @@ pub struct State {
     pub sleep: Option<Sleep>,
     /// Augmente quand la bibliothèque ou une playlist change : les listes affichées se relisent.
     pub library: u64,
+    /// Augmente quand Spotify refuse d'ajouter ou de retirer un élément : ce que l'interface montrait d'avance est faux.
+    pub refusals: u64,
     /// Dernière playlist créée vide : l'interface l'ouvre.
     pub created: Option<Card>,
     /// Dernier ajout retenu parce que des titres y étaient déjà.

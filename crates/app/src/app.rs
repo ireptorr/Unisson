@@ -82,6 +82,7 @@ struct Seen {
     /// Playlist neuve déjà ouverte.
     created: Option<String>,
     duplicates: Option<Arc<Duplicates>>,
+    refusals: u64,
     /// Mise à jour déjà annoncée.
     update: Option<String>,
 }
@@ -204,7 +205,11 @@ impl App {
         if logged_in {
             shelf.poll(&self.core, state.library);
         }
-        let hearts = std::mem::take(&mut self.hearts);
+        let mut hearts = std::mem::take(&mut self.hearts);
+        if std::mem::replace(&mut self.seen.refusals, state.refusals) != state.refusals {
+            // Des cœurs montrés d'avance sont faux : on redemande ceux que l'on voit.
+            hearts = Hearts::default();
+        }
         let mut cx = Cx {
             core: &self.core,
             state: Arc::clone(&state),

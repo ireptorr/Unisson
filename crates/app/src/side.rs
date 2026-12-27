@@ -1,10 +1,11 @@
 //! Panneau de droite : les amis, la file ou le titre en cours.
 
 use eframe::egui::{
-    CursorIcon, DragAndDrop, Frame, Label, Popup, Rect, RichText, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    CornerRadius, CursorIcon, DragAndDrop, Frame, Label, Popup, Rect, RichText, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2,
+    vec2,
 };
 use unisson_core::model::{Card, Track};
-use unisson_core::{ArtistMore, Command, Credit, Line, Planned, Remote};
+use unisson_core::{ArtistMore, Command, Credit, LIKED, Line, Planned, Remote};
 
 use crate::cards::card_route;
 use crate::cx::{Ask, Cx};
@@ -85,6 +86,9 @@ fn source(cx: &Cx) -> Option<(String, Option<Route>)> {
         return Some((station.clone(), None));
     }
     let uri = cx.state.player.context.as_ref()?;
+    if uri == LIKED {
+        return Some(("Titres likés".to_owned(), Some(Route::Liked)));
+    }
     let card = cx.shelf.find(uri);
     let route = card.map(card_route).or_else(|| match target(uri)? {
         Target::Page(route) => Some(route),
@@ -130,7 +134,7 @@ impl Queue {
             if tracks.is_empty() {
                 empty(ui, "La file du jam est vide", "Ajoute des titres depuis leur menu.");
             } else {
-                rows(ui, cx, "jam", &tracks);
+                rows(ui, cx, "jam", &tracks, None);
             }
             ui.vertical_centered(|ui| {
                 if button(ui, "Voir le jam", Tone::Quiet).clicked() {
@@ -142,7 +146,7 @@ impl Queue {
         let playing = cx.state.player.track.clone();
         if let Some(track) = &playing {
             label(ui, "En lecture");
-            rows(ui, cx, "en-cours", std::slice::from_ref(track));
+            rows(ui, cx, "en-cours", std::slice::from_ref(track), cx.state.player.context.clone());
         }
         let plan = std::sync::Arc::clone(&cx.state.plan);
         let (auto, chosen): (Vec<&Planned>, Vec<&Planned>) = plan.iter().partition(|planned| planned.auto);
@@ -177,7 +181,7 @@ impl Queue {
                 Some((name, route)) => from_line(ui, cx, name, route.as_ref()),
                 None => label(ui, "Ensuite"),
             }
-            rows(ui, cx, "file", &rest);
+            rows(ui, cx, "file", &rest, cx.state.player.context.clone());
         });
         if retry {
             self.tracks = None;
@@ -198,7 +202,7 @@ impl Queue {
             self.history = Some((of, cx.core.fetch(|api| async move { api.history().await })));
         }
         let Some((_, tracks)) = &self.history else { return };
-        let retry = loaded(ui, tracks, |ui, tracks| rows(ui, cx, "écoutés", tracks));
+        let retry = loaded(ui, tracks, |ui, tracks| rows(ui, cx, "écoutés", tracks, None));
         if retry {
             self.history = None;
         }
@@ -234,13 +238,14 @@ fn from_line(ui: &mut Ui, cx: &mut Cx, name: &str, route: Option<&Route>) {
     widgets::links(ui, cx, left, rect.right() - left.x - 8.0, 14.0, id, &[(name, route.cloned())]);
 }
 
-fn rows(ui: &mut Ui, cx: &mut Cx, salt: &str, tracks: &[Track]) {
+/// `context` : la liste d'où viennent ces titres, qui continue après eux.
+fn rows(ui: &mut Ui, cx: &mut Cx, salt: &str, tracks: &[Track], context: Option<String>) {
     let id = ui.scope_id().with(salt);
     widgets::visible_rows(ui, tracks.len(), ROW, |ui, index, rect| {
         let track = &tracks[index];
         if row(ui, cx, rect, id.with(index), &Row { track, number: None, note: None, entry: None, place: index, beside: false }) {
             // Sauter dans la file la rejoue à partir d'ici : l'API ne sait pas y avancer.
-            cx.send(Command::Play { tracks: tracks.into(), start: index, context: None });
+            cx.send(Command::Play { tracks: tracks.into(), start: index, context: context.clone() });
         }
     });
 }
@@ -424,10 +429,14 @@ impl Playing {
 
 /// Encart du panneau. Rend sa zone intérieure à `content`.
 fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    framed(ui, CornerRadius::same(12), content);
+}
+
+fn framed(ui: &mut Ui, corners: CornerRadius, content: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.add_space(PAD);
         let width = ui.available_width() - PAD;
-        Frame::NONE.fill(WELL).corner_radius(12).inner_margin(16).show(ui, |ui| {
+        Frame::NONE.fill(WELL).corner_radius(corners).inner_margin(16).show(ui, |ui| {
             ui.set_width(width - 32.0);
             ui.vertical(content);
         });
@@ -478,7 +487,7 @@ fn artist_card(ui: &mut Ui, cx: &mut Cx, artist: &Card, more: Option<&ArtistMore
     let open = ui.interact(photo, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     open.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("À propos de {}", artist.name)));
     let image = more.and_then(|more| more.banner.as_deref()).or(artist.image.as_deref());
-    widgets::banner(ui, cx, photo, image, 12.0);
+    widgets::banner(ui, cx, photo, image, CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 });
     let shade = Rect::from_min_max(pos2(photo.left(), photo.bottom() - 100.0), photo.max);
     let dark = [eframe::egui::Color32::TRANSPARENT, eframe::egui::Color32::from_black_alpha(190)];
     ui.painter().add(eframe::egui::Shape::gradient_rect(shade, eframe::egui::Direction::TopDown, dark));
@@ -488,7 +497,9 @@ fn artist_card(ui: &mut Ui, cx: &mut Cx, artist: &Card, more: Option<&ArtistMore
     if open.clicked() {
         cx.go(card_route(artist));
     }
-    card(ui, |ui| {
+    // La photo et le texte ne font qu'un encart.
+    ui.add_space(-ui.spacing().item_spacing.y);
+    framed(ui, CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, |ui| {
         if let Some(more) = more {
             let numbers: Vec<String> = [
                 more.listeners.map(|many| format!("{} auditeurs par mois", format::big(many))),
@@ -508,7 +519,7 @@ fn artist_card(ui: &mut Ui, cx: &mut Cx, artist: &Card, more: Option<&ArtistMore
             }
         }
         let followed = cx.shelf.find(&artist.uri).is_some();
-        if button(ui, if followed { "Suivi" } else { "Suivre" }, Tone::Quiet).clicked() {
+        if button(ui, if followed { "Ne plus suivre" } else { "Suivre" }, Tone::Quiet).clicked() {
             cx.send(Command::Save { uri: artist.uri.clone(), name: artist.name.clone(), saved: !followed });
         }
     });

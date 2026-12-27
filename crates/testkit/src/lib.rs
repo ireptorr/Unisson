@@ -24,7 +24,7 @@ use unisson_core::{Command, Config, Core, OpenData, State, Updates};
 pub use discord::FakeDiscord;
 pub use player::FakePlayer;
 pub use releases::{Publisher, package};
-pub use spotify::{JAM_LINK, JAM_SHORT_LINK, SPEAKER, Spotify, uri};
+pub use spotify::{JAM_LINK, JAM_SHORT_LINK, LOCKED, SPEAKER, Spotify, uri};
 
 const PATIENCE: Duration = Duration::from_secs(12);
 static WORLDS: AtomicU32 = AtomicU32::new(0);

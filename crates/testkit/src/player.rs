@@ -18,6 +18,8 @@ const LOADING: Duration = Duration::from_millis(150);
 
 struct Playing {
     tracks: Vec<Value>,
+    /// Liste d'où viennent les titres, quand ils n'ont pas été donnés un par un.
+    context: Option<String>,
     index: usize,
     position: Duration,
     at: Instant,
@@ -41,6 +43,7 @@ impl Playing {
     fn event(&self) -> Value {
         json!({ "event": "state", "state": {
             "paused": self.paused, "position": self.position().as_millis(), "duration": self.length().as_millis(), "shuffle": false, "repeat_mode": 0,
+            "context": self.context.as_ref().map(|uri| json!({ "uri": uri })),
             "track_window": { "current_track": self.track(), "next_tracks": self.tracks[self.index + 1..].iter().take(2).collect::<Vec<_>>() },
         } })
     }
@@ -105,11 +108,11 @@ impl FakePlayer {
     }
 
     /// Ordre de lecture reçu par Spotify.
-    pub fn load(&self, tracks: Vec<Value>, index: usize, position: Duration) {
+    pub fn load(&self, tracks: Vec<Value>, context: Option<String>, index: usize, position: Duration) {
         let shared = Arc::clone(&self.0);
         tokio::spawn(async move {
             tokio::time::sleep(LOADING).await;
-            let playing = Playing { tracks, index, position, at: Instant::now(), paused: false };
+            let playing = Playing { tracks, context, index, position, at: Instant::now(), paused: false };
             let event = playing.event();
             *shared.playing.lock().unwrap() = Some(playing);
             shared.tell(event);

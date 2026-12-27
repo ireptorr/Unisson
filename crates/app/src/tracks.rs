@@ -14,7 +14,7 @@ use unisson_protocol::JamAction;
 
 use crate::cx::{Cx, Dragged};
 use crate::dialogs::{Dialog, Purpose};
-use crate::format::{self, duration};
+use crate::format::{self, duration, plain};
 use crate::icons;
 use crate::pages::{Chunks, Route};
 use crate::pictures::Size;
@@ -691,15 +691,11 @@ pub struct Table {
     views: u64,
 }
 
-fn folded(text: &str) -> String {
-    text.to_lowercase()
-}
-
 fn compare(a: &Track, b: &Track, column: Column) -> Ordering {
-    let album = |track: &Track| track.album.as_ref().map(|album| folded(&album.name)).unwrap_or_default();
+    let album = |track: &Track| track.album.as_ref().map(|album| plain(&album.name)).unwrap_or_default();
     match column {
-        Column::Name => folded(&a.name).cmp(&folded(&b.name)),
-        Column::Artist => folded(&a.artist_names()).cmp(&folded(&b.artist_names())),
+        Column::Name => plain(&a.name).cmp(&plain(&b.name)),
+        Column::Artist => plain(&a.artist_names()).cmp(&plain(&b.artist_names())),
         Column::Album => album(a).cmp(&album(b)),
         Column::Date => a.added.cmp(&b.added),
         Column::Length => a.duration_ms.cmp(&b.duration_ms),
@@ -785,7 +781,7 @@ impl Table {
             return change;
         }
         chunks.load_everything();
-        let wanted = (chunks.revision, folded(self.filter.trim()), self.sort);
+        let wanted = (chunks.revision, plain(self.filter.trim()), self.sort);
         if self.made_of.as_ref() != Some(&wanted) {
             let words: Vec<&str> = wanted.1.split_whitespace().collect();
             self.view = chunks.items.iter().filter(|track| matches(track, &words)).cloned().collect();
@@ -883,7 +879,7 @@ pub fn filter_unused(ctx: &egui::Context) -> bool {
 
 fn matches(track: &Track, words: &[&str]) -> bool {
     let album = track.album.as_ref().map(|album| album.name.as_str()).unwrap_or_default();
-    let text = folded(&format!("{} {} {album}", track.name, track.artist_names()));
+    let text = plain(&format!("{} {} {album}", track.name, track.artist_names()));
     words.iter().all(|word| text.contains(word))
 }
 

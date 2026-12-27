@@ -41,6 +41,8 @@ pub struct Auth {
     access: tokio::sync::Mutex<Option<Access>>,
     /// Compte connecté par une version qui demandait moins d'autorisations.
     outdated: AtomicBool,
+    /// Prévenu quand Spotify ne veut plus de la connexion gardée.
+    revoked: tokio::sync::Notify,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +81,7 @@ impl Auth {
             pending: Mutex::new(None),
             access: tokio::sync::Mutex::new(None),
             outdated: AtomicBool::new(false),
+            revoked: tokio::sync::Notify::new(),
         }
     }
 
@@ -98,6 +101,11 @@ impl Auth {
     /// Il manque une autorisation que seule une nouvelle connexion peut donner.
     pub fn outdated(&self) -> bool {
         self.outdated.load(Ordering::Relaxed)
+    }
+
+    /// Attend que Spotify refuse la connexion gardée : mot de passe changé, accès retiré.
+    pub async fn revoked(&self) {
+        self.revoked.notified().await;
     }
 
     pub fn logged_in(&self) -> bool {
@@ -170,6 +178,7 @@ impl Auth {
             // Accès retiré par l'utilisateur ou jeton périmé : il faut se reconnecter.
             Err(Error::Forbidden) => {
                 self.secrets.forget(&secret_name(&client_id));
+                self.revoked.notify_one();
                 Err(Error::LoggedOut)
             }
             Err(error) => Err(error),

@@ -46,14 +46,20 @@ const SEVERAL: usize = 50;
 /// Artistes dont on regarde les sorties récentes : une requête chacun.
 const RELEASE_ARTISTS: usize = 24;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Adresse des titres likés dans Unisson. Celle que Spotify attend porte le nom du compte.
+pub const LIKED: &str = "spotify:collection:tracks";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Play {
     /// Playlist, album ou artiste à dérouler.
     pub context: Option<String>,
+    /// Sans contexte, ou si Spotify refuse de le dérouler.
     pub uris: Vec<String>,
-    /// Titre par lequel commencer.
+    /// Titre du contexte par lequel commencer.
     pub start: Option<String>,
     pub position_ms: u64,
+    /// Mélange la suite une fois la lecture lancée.
+    pub shuffled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,7 +233,11 @@ impl Api {
         );
         let (mut recent, mut recent_albums) = (Vec::new(), Vec::new());
         let (mut seen, mut seen_albums) = (HashSet::new(), HashSet::new());
-        for row in history?.items.into_iter().flatten() {
+        // Une rangée manquante vaut mieux qu'un accueil vide.
+        if let (Err(error), Err(_), Err(_)) = (&history, &tracks, &artists) {
+            return Err(error.clone());
+        }
+        for row in history.map(|page| page.items).unwrap_or_default().into_iter().flatten() {
             let album = row.album();
             recent.extend(row.track().filter(|track| seen.insert(track.uri.clone())));
             recent_albums.extend(album.filter(|album| seen_albums.insert(album.id.clone())));
@@ -235,8 +245,8 @@ impl Api {
         Ok(Home {
             recent,
             recent_albums,
-            top_tracks: tracks?.map(0, raw::Item::track).items,
-            top_artists: artists?.map(0, |artist| Some(artist.card())).items,
+            top_tracks: tracks.map(|page| page.map(0, raw::Item::track).items).unwrap_or_default(),
+            top_artists: artists.map(|page| page.map(0, |artist| Some(artist.card())).items).unwrap_or_default(),
         })
     }
 
@@ -631,14 +641,14 @@ impl Api {
         serde_json::from_slice::<raw::Playlist>(&body).map(raw::Playlist::card).map_err(|_| Error::Unexpected(201))
     }
 
-    pub async fn play(&self, device: &str, play: Play) -> Result<()> {
+    pub async fn play(&self, device: &str, play: &Play) -> Result<()> {
         let mut body = json!({ "position_ms": play.position_ms });
-        if let Some(context) = play.context {
-            body["context_uri"] = context.into();
-        } else {
-            body["uris"] = play.uris.into();
+        match play.context.as_deref() {
+            Some(LIKED) => body["context_uri"] = format!("spotify:user:{}:collection", self.me().await?.id).into(),
+            Some(context) => body["context_uri"] = context.into(),
+            None => body["uris"] = json!(play.uris),
         }
-        if let Some(start) = play.start {
+        if let Some(start) = &play.start {
             body["offset"] = json!({ "uri": start });
         }
         self.write(Method::PUT, "/v1/me/player/play", &[("device_id", device)], Some(body)).await?;

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{BANDS, Level, Quality, Sound};
-use crate::spotify::RepeatMode;
 use crate::spotify::model::{Named, Playback, Track, raw};
+use crate::spotify::{LIKED, RepeatMode};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Status {
@@ -102,7 +102,7 @@ impl Player {
             self.saved = None;
             self.track = track;
         }
-        self.context = state.context.and_then(|context| context.uri);
+        self.context = state.context.and_then(|context| context.uri).map(known_context);
         self.paused = state.paused;
         self.position = millis(state.position);
         self.at = now;
@@ -124,7 +124,7 @@ impl Player {
         }
         self.duration = Duration::from_millis(playback.track.as_ref().map_or(0, |track| track.duration_ms));
         self.track = playback.track;
-        self.context = playback.context;
+        self.context = playback.context.map(known_context);
         self.paused = !playback.playing;
         self.position = Duration::from_millis(playback.position_ms);
         self.at = Instant::now();
@@ -137,6 +137,11 @@ impl Player {
     pub fn left(&self, now: Instant) -> Option<Duration> {
         (!self.paused && !self.duration.is_zero()).then(|| self.duration.saturating_sub(self.position_at(now)).div_f32(self.speed()))
     }
+}
+
+/// Spotify met le nom du compte dans l'adresse des titres likés.
+fn known_context(uri: String) -> String {
+    if uri.starts_with("spotify:user:") && uri.ends_with(":collection") { LIKED.to_owned() } else { uri }
 }
 
 /// Le SDK rend parfois des positions à virgule, et négatives juste au démarrage.
@@ -357,6 +362,7 @@ mod tests {
         assert!(player.is_current("spotify:track:a") && player.is_current("spotify:track:b") && !player.is_current("spotify:track:c"));
         assert_eq!(player.repeat, RepeatMode::Track);
         assert_eq!(player.position_at(player.at + Duration::from_secs(2)).as_secs(), 3);
+        assert_eq!(known_context("spotify:user:lea:collection".into()), LIKED);
         player.apply(None);
         assert!(player.paused);
     }

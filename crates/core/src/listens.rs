@@ -1,6 +1,6 @@
 //! Ce qui a été écouté ici, gardé sur cet ordinateur : l'API de Spotify n'en montre que cinquante.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -62,16 +62,16 @@ pub struct Listens {
 impl Listens {
     pub fn load(dir: &Path) -> Self {
         let file = dir.join(FILE);
-        let mut list: Vec<Listen> = std::fs::File::open(&file)
-            .map(|file| {
-                std::io::BufReader::new(file).lines().map_while(Result::ok).filter_map(|line| serde_json::from_str(&line).ok()).collect()
-            })
-            .unwrap_or_default();
-        if list.len() > KEPT {
-            list.drain(..list.len() - KEPT);
+        let written = std::fs::read(&file).unwrap_or_default();
+        // Ligne par ligne, en octets : une ligne abîmée n'emporte pas les suivantes.
+        let mut list: Vec<Listen> = written.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect();
+        // Une écriture coupée laisse une ligne sans fin, à laquelle la prochaine écoute se collerait.
+        let torn = written.last().is_some_and(|byte| *byte != b'\n');
+        if list.len() > KEPT || torn {
+            list.drain(..list.len().saturating_sub(KEPT));
             let lines: String = list.iter().filter_map(|listen| Some(serde_json::to_string(listen).ok()? + "\n")).collect();
             if let Err(error) = std::fs::write(&file, lines) {
-                tracing::warn!(%error, "anciennes écoutes non effacées");
+                tracing::warn!(%error, "historique d'écoute non réécrit");
             }
         }
         Self { file, list: Mutex::new(Arc::new(list)) }
@@ -116,8 +116,11 @@ mod tests {
         Listens::load(&dir).add(Listen::new(&track, 1, 40_000));
         let mut file = std::fs::OpenOptions::new().append(true).open(dir.join(FILE)).unwrap();
         write!(file, "{{coupée").unwrap();
+        Listens::load(&dir).add(Listen::new(&track, 2, 40_000));
+        file.write_all(b"\xff\xfe\n").unwrap();
+        Listens::load(&dir).add(Listen::new(&track, 3, 40_000));
         let again = Listens::load(&dir);
-        assert_eq!(again.all().len(), 1);
+        assert_eq!(again.all().iter().map(|listen| listen.at).collect::<Vec<_>>(), [1, 2, 3], "une ligne abîmée n'en emporte aucune autre");
         assert_eq!(again.all()[0].track().name, "A");
         again.clear().unwrap();
         assert!(Listens::load(&dir).all().is_empty());

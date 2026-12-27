@@ -7,6 +7,7 @@ use unisson_core::model::{Card, Episode, Kind, Page, Search as Found, Track};
 use super::{Chunks, Route, shows};
 use crate::cards::{card_route, cards, picture, play_card};
 use crate::cx::{Ask, Cx};
+use crate::format::plain;
 use crate::icons;
 use crate::pictures::Size;
 use crate::sidebar::kind_name;
@@ -138,13 +139,15 @@ impl Search {
             return explore(ui, cx);
         }
         let mut chosen = self.tab;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for (tab, label) in TABS {
-                if chip(ui, label, self.tab == tab).clicked() {
-                    chosen = tab;
+        widgets::sideways(ui, "genres de résultats", cx.look.panel, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (tab, label) in TABS {
+                    if chip(ui, label, self.tab == tab).clicked() {
+                        chosen = tab;
+                    }
                 }
-            }
+            });
         });
         self.tab = chosen;
         let quiet = now - self.settling.1;
@@ -321,11 +324,11 @@ fn everything(ui: &mut Ui, cx: &mut Cx, text: &str, found: &Found) -> Option<Tab
 
 /// L'élément qui porte exactement ce nom, l'artiste d'abord ; à défaut, le premier artiste dont le nom commence ainsi.
 fn best<'a>(text: &str, found: &'a Found) -> Option<&'a Card> {
-    let wanted = text.to_lowercase();
+    let wanted = plain(text);
     let all = || found.artists.iter().chain(&found.albums).chain(&found.playlists).chain(&found.shows).chain(&found.books);
     all()
-        .find(|card| card.name.to_lowercase() == wanted)
-        .or_else(|| found.artists.first().filter(|artist| artist.name.to_lowercase().starts_with(&wanted)))
+        .find(|card| plain(&card.name) == wanted)
+        .or_else(|| found.artists.first().filter(|artist| plain(&artist.name).starts_with(&wanted)))
 }
 
 fn best_card(ui: &mut Ui, cx: &mut Cx, card: &Card) {

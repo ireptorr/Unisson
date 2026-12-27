@@ -43,6 +43,8 @@ const TALKING_DJ: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
 
 const SHORT: Duration = Duration::from_secs(15 * 60);
 const LONG: Duration = Duration::from_secs(12 * 60 * 60);
+/// Une réponse où il manque quelque chose se redemande bien plus tôt.
+const PARTIAL: Duration = Duration::from_secs(5 * 60);
 const TIMEOUT: Duration = Duration::from_secs(12);
 /// MusicBrainz n'accepte qu'une demande par seconde.
 const PACE: Duration = Duration::from_millis(1100);
@@ -132,6 +134,8 @@ pub struct Discover {
     homes: Kept<Vec<Section>>,
     artists: Kept<ArtistMore>,
     near: Kept<Vec<String>>,
+    /// Identifiants MusicBrainz, aussi quand il n'y en a pas : chaque demande coûte une seconde.
+    mbids: Kept<Option<String>>,
     trends: Kept<Vec<Track>>,
     cards: Kept<Vec<Card>>,
 }
@@ -149,6 +153,7 @@ impl Discover {
             homes: Kept::default(),
             artists: Kept::default(),
             near: Kept::default(),
+            mbids: Kept::default(),
             trends: Kept::default(),
             cards: Kept::default(),
         }
@@ -194,17 +199,21 @@ impl Discover {
         if let Some(home) = self.homes.get("accueil") {
             return Ok(home);
         }
-        let mut door = self.door.clone();
-        let (country, token) = door.place().await?;
+        let (country, token) = self.door.clone().place().await?;
         let zone = iana_time_zone::get_timezone().unwrap_or_else(|_| "Europe/Paris".to_owned());
         let mut sections = Vec::new();
         let mut last = None;
-        for (id, title) in SECTIONS {
+        let rows = SECTIONS.map(|(id, _)| {
             let variables = json!({
                 "uri": format!("spotify:section:{id}"), "country": country, "timeZone": zone, "sp_t": token,
                 "sectionItemsLimit": 20, "sectionItemsOffset": 0,
             });
-            match door.page(HOME, variables).await {
+            let mut door = self.door.clone();
+            async move { door.page(HOME, variables).await }
+        });
+        // Toutes ensemble : l'accueil s'affiche cinq fois plus tôt.
+        for ((_, title), read) in SECTIONS.into_iter().zip(futures_util::future::join_all(rows).await) {
+            match read {
                 Ok(page) => {
                     let cards = section_cards(&page);
                     if !cards.is_empty() {
@@ -213,19 +222,15 @@ impl Discover {
                 }
                 Err(error) => {
                     tracing::warn!(%error, title, "rangée de l'accueil non lue");
-                    let stop = matches!(error, Error::RateLimited(_) | Error::LoggedOut);
                     last = Some(error);
-                    if stop {
-                        break;
-                    }
                 }
             }
         }
         tracing::info!(count = sections.len(), "accueil de Spotify lu");
         match last {
             Some(error) if sections.is_empty() => Err(error),
-            _ => {
-                self.homes.put("accueil", &sections, SHORT);
+            missing => {
+                self.homes.put("accueil", &sections, if missing.is_some() { PARTIAL } else { SHORT });
                 Ok(sections)
             }
         }
@@ -238,24 +243,38 @@ impl Discover {
             return Ok(more);
         }
         let mut more = ArtistMore::default();
+        let mut whole = true;
         if self.inside() {
             match self.artist_inside(id).await {
                 Ok(found) => more = found,
-                Err(error) => tracing::warn!(%error, "page d'artiste de Spotify non lue"),
+                Err(error) => {
+                    whole = false;
+                    tracing::warn!(%error, "page d'artiste de Spotify non lue");
+                }
             }
         }
         if self.outside() {
             if more.related.is_empty() {
-                more.related = self.near_cards(id).await.unwrap_or_default();
+                match self.near_cards(id).await {
+                    Ok((cards, all)) => {
+                        whole &= all;
+                        more.related = cards;
+                    }
+                    Err(_) => whole = false,
+                }
             }
-            if more.about.is_empty()
-                && let Ok(Some(about)) = self.about(id).await
-            {
-                more.about = about;
-                more.source = "Wikipédia";
+            if more.about.is_empty() {
+                match self.about(id).await {
+                    Ok(Some(about)) => {
+                        more.about = about;
+                        more.source = "Wikipédia";
+                    }
+                    Ok(None) => {}
+                    Err(error) => whole &= matches!(error, Error::NotFound),
+                }
             }
         }
-        self.artists.put(id, &more, LONG);
+        self.artists.put(id, &more, if whole { LONG } else { PARTIAL });
         Ok(more)
     }
 
@@ -336,25 +355,29 @@ impl Discover {
         Ok(names)
     }
 
-    async fn near_cards(&self, id: &str) -> Result<Vec<Card>> {
+    async fn near_cards(&self, id: &str) -> Result<(Vec<Card>, bool)> {
         let names = self.near(id).await?;
         Ok(self.find_artists(&names, NEAR).await)
     }
 
-    /// Les artistes de ces noms, sur Spotify.
-    async fn find_artists(&self, names: &[String], most: usize) -> Vec<Card> {
+    /// Les artistes de ces noms, sur Spotify, et si tous ont pu être cherchés.
+    async fn find_artists(&self, names: &[String], most: usize) -> (Vec<Card>, bool) {
         let mut cards = Vec::new();
+        let mut whole = true;
         for name in names.iter().take(most) {
             match self.api.search_cards(name, Kind::Artist, 0).await {
                 Ok(page) => {
                     let wanted = name.to_lowercase();
                     cards.extend(page.items.into_iter().find(|card| card.name.to_lowercase() == wanted));
                 }
-                Err(Error::RateLimited(_)) => break,
-                Err(_) => {}
+                Err(Error::RateLimited(_)) => {
+                    whole = false;
+                    break;
+                }
+                Err(_) => whole = false,
             }
         }
-        cards
+        (cards, whole)
     }
 
     // --- Radio ---------------------------------------------------------------
@@ -373,7 +396,7 @@ impl Discover {
                 Err(error) => tracing::warn!(%error, "radio de Spotify non lue"),
             }
         }
-        let Some(artist) = artist else { return Ok(Vec::new()) };
+        let Some(artist) = self.singer(uri, artist).await else { return Ok(Vec::new()) };
         let mut names = vec![artist.name.clone()];
         if self.outside()
             && let Some(id) = &artist.id
@@ -404,6 +427,22 @@ impl Discover {
             }
             tracks.extend(round.into_iter().filter(|track| seen.insert(track.uri.clone())));
         }
+    }
+
+    /// L'artiste d'où part une radio : celui que l'on connaît déjà, sinon celui de l'album, ou le plus présent de la playlist.
+    async fn singer(&self, uri: &str, known: Option<&Named>) -> Option<Named> {
+        if let Some(known) = known.filter(|known| known.id.is_some()) {
+            return Some(known.clone());
+        }
+        let mut parts = uri.split(':').skip(1);
+        let (kind, id) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let found = match kind {
+            "track" => self.api.track(id).await.ok()?.artists.into_iter().next(),
+            "album" => self.api.album(id).await.ok()?.artists.into_iter().next(),
+            "playlist" => most_present(&self.api.playlist_tracks(id, 0).await.ok()?.items),
+            _ => None,
+        };
+        found.or_else(|| known.cloned())
     }
 
     /// Titres d'une liste que l'API officielle refuse de montrer, comme les mixes de Spotify.
@@ -448,6 +487,7 @@ impl Discover {
         let url = format!("{}/1/stats/sitewide/recordings?range=week&count={TRENDS}", self.open.listenbrainz);
         let rows = self.ask::<Answer>(&url).await?.payload.recordings;
         let mut tracks: Vec<Track> = Vec::new();
+        let mut whole = true;
         for row in rows {
             let text = format!("{} {}", row.track_name, row.artist_name);
             match self.api.search_tracks(&text, 0).await {
@@ -455,12 +495,15 @@ impl Discover {
                     let first = page.items.into_iter().next().filter(|track| tracks.iter().all(|known| known.uri != track.uri));
                     tracks.extend(first);
                 }
-                Err(Error::RateLimited(_)) if !tracks.is_empty() => break,
+                Err(Error::RateLimited(_)) if !tracks.is_empty() => {
+                    whole = false;
+                    break;
+                }
                 Err(error @ Error::RateLimited(_)) => return Err(error),
-                Err(_) => {}
+                Err(_) => whole = false,
             }
         }
-        self.trends.put("semaine", &tracks, LONG);
+        self.trends.put("semaine", &tracks, if whole { LONG } else { PARTIAL });
         Ok(tracks)
     }
 
@@ -476,8 +519,8 @@ impl Discover {
         let answer: Value = self.ask(&url).await?;
         let names: Vec<String> =
             list(answer.pointer("/payload/artists")).filter_map(|artist| Some(artist.get("artist_name")?.as_str()?.to_owned())).collect();
-        let cards = self.find_artists(&names, 10).await;
-        self.cards.put("artistes", &cards, LONG);
+        let (cards, whole) = self.find_artists(&names, 10).await;
+        self.cards.put("artistes", &cards, if whole { LONG } else { PARTIAL });
         Ok(cards)
     }
 
@@ -511,12 +554,17 @@ impl Discover {
 
     /// Identifiant MusicBrainz de cet artiste de Spotify.
     async fn mbid(&self, id: &str) -> Result<Option<String>> {
-        let path = format!("/ws/2/url?resource=https://open.spotify.com/artist/{id}&inc=artist-rels&fmt=json");
-        match self.musicbrainz(&path).await {
-            Ok(answer) => Ok(list(answer.get("relations")).find_map(|relation| Some(relation.pointer("/artist/id")?.as_str()?.to_owned()))),
-            Err(Error::NotFound) => Ok(None),
-            Err(error) => Err(error),
+        if let Some(mbid) = self.mbids.get(id) {
+            return Ok(mbid);
         }
+        let path = format!("/ws/2/url?resource=https://open.spotify.com/artist/{id}&inc=artist-rels&fmt=json");
+        let mbid = match self.musicbrainz(&path).await {
+            Ok(answer) => list(answer.get("relations")).find_map(|relation| Some(relation.pointer("/artist/id")?.as_str()?.to_owned())),
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        };
+        self.mbids.put(id, &mbid, LONG);
+        Ok(mbid)
     }
 
     /// Premiers paragraphes de Wikipédia, en français.
@@ -573,6 +621,16 @@ impl Discover {
 }
 
 // --- Lecture des réponses ----------------------------------------------------
+
+/// L'artiste principal du plus grand nombre de ces titres.
+fn most_present(tracks: &[Track]) -> Option<Named> {
+    let mut counts: HashMap<&str, (usize, &Named)> = HashMap::new();
+    for artist in tracks.iter().filter_map(|track| track.artists.first()).filter(|artist| artist.id.is_some()) {
+        counts.entry(&artist.name).or_insert((0, artist)).0 += 1;
+    }
+    // À égalité, toujours le même.
+    counts.into_values().max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.name.cmp(&a.1.name))).map(|(_, artist)| artist.clone())
+}
 
 fn list(value: Option<&Value>) -> impl Iterator<Item = &Value> {
     value.and_then(Value::as_array).into_iter().flatten()

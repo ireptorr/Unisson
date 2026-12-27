@@ -274,7 +274,11 @@ impl Settings {
         // Écrit à côté puis renommé : une coupure ne laisse jamais un fichier à moitié écrit.
         let draft = self.file.with_extension("json.new");
         std::fs::write(&draft, serde_json::to_vec_pretty(&next)?)?;
-        std::fs::rename(&draft, &self.file)?;
+        // Sous Windows, un antivirus tient parfois le fichier un court instant.
+        std::fs::rename(&draft, &self.file).or_else(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::fs::rename(&draft, &self.file)
+        })?;
         *values = next;
         Ok(())
     }

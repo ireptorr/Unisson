@@ -7,6 +7,7 @@ use unisson_core::model::{Card, Kind};
 use crate::cards::{card_route, picture, play_card};
 use crate::cx::{Ask, Cx, Mode};
 use crate::dialogs::Dialog;
+use crate::format::plain;
 use crate::icons;
 use crate::pages::Route;
 use crate::pictures::Size;
@@ -101,7 +102,7 @@ impl Entry {
 
 /// Du plus proche au plus lointain : le début du nom, le début d'un mot, puis n'importe où.
 fn rank(name: &str, words: &str) -> Option<u8> {
-    let name = name.to_lowercase();
+    let name = plain(name);
     if name.starts_with(words) {
         Some(0)
     } else if name.split(|letter: char| !letter.is_alphanumeric()).any(|word| word.starts_with(words)) {
@@ -112,7 +113,7 @@ fn rank(name: &str, words: &str) -> Option<u8> {
 }
 
 fn found(cx: &Cx, text: &str) -> Vec<Entry> {
-    let words = text.trim().to_lowercase();
+    let words = plain(text.trim());
     let shelf = cx.shelf;
     let cards = [Kind::Playlist, Kind::Artist, Kind::Album, Kind::Show, Kind::Book].into_iter().flat_map(|kind| &shelf.of(kind).items);
     if words.is_empty() {
@@ -242,6 +243,7 @@ mod tests {
         assert_eq!(rank("Rock du soir", "rock"), Some(0));
         assert_eq!(rank("Vieux rock", "rock"), Some(1));
         assert_eq!(rank("Punkrocker", "rock"), Some(2));
+        assert_eq!(rank("Réglages", "regl"), Some(0));
         assert_eq!(rank("Jazz", "rock"), None);
     }
 }

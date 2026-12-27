@@ -64,7 +64,9 @@ pub fn day(date: NaiveDate, today: NaiveDate) -> String {
 
 /// Date d'une réponse de Spotify, « 2026-03-02T10:20:30Z », « 2026-03 » ou « 2026 ».
 pub fn iso_date(text: &str) -> String {
-    let date = text.get(..10).and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
+    // Avec une heure, c'est celle de Greenwich : passé minuit chez nous, le jour n'est pas le même.
+    let moment = DateTime::parse_from_rfc3339(text).ok().map(|moment| moment.with_timezone(&Local).date_naive());
+    let date = moment.or_else(|| NaiveDate::parse_from_str(text.get(..10)?, "%Y-%m-%d").ok());
     date.map_or_else(|| text.get(..4).unwrap_or_default().to_owned(), |date| day(date, today()))
 }
 
@@ -72,6 +74,31 @@ pub fn iso_date(text: &str) -> String {
 pub fn long_duration(value: Duration) -> String {
     let minutes = value.as_secs().div_ceil(60);
     if minutes < 60 { format!("{minutes} min") } else { format!("{} h {:02} min", minutes / 60, minutes % 60) }
+}
+
+/// Le texte sans majuscules ni accents, pour chercher et trier : « reglages » trouve « Réglages ».
+pub fn plain(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for letter in text.chars().flat_map(char::to_lowercase) {
+        plain.push_str(match letter {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => "a",
+            'ç' => "c",
+            'è' | 'é' | 'ê' | 'ë' => "e",
+            'ì' | 'í' | 'î' | 'ï' => "i",
+            'ñ' => "n",
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => "o",
+            'ù' | 'ú' | 'û' | 'ü' => "u",
+            'ý' | 'ÿ' => "y",
+            'œ' => "oe",
+            'æ' => "ae",
+            '’' => "'",
+            other => {
+                plain.push(other);
+                continue;
+            }
+        });
+    }
+    plain
 }
 
 pub fn today() -> NaiveDate {
@@ -85,6 +112,11 @@ pub fn greeting() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oublie_les_accents() {
+        assert_eq!(plain("Réglages, ÇA et l’Œuvre 2"), "reglages, ca et l'oeuvre 2");
+    }
 
     #[test]
     fn ecrit_durees_et_dates() {

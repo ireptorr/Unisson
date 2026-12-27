@@ -5,7 +5,7 @@ use unisson_protocol::ClientMessage;
 use super::Route;
 use crate::cx::Cx;
 use crate::dialogs::Dialog;
-use crate::format::count;
+use crate::format::{count, plain};
 use crate::sound::SoundSettings;
 use crate::theme::{ACCENTS, LINE, SOFT, TEXT, accent_color, body, music, strong};
 use crate::widgets::{self, Tone, bar, button, checkbox, code, heading, hint, page_title, text_field};
@@ -63,7 +63,7 @@ pub struct Lines<'a> {
 impl Lines<'_> {
     /// Vrai si la recherche en cours, s'il y en a une, concerne ce mot.
     pub fn concerns(&self, word: &str) -> bool {
-        word.contains(self.words)
+        plain(word).contains(self.words)
     }
 
     pub fn heading(&self, ui: &mut Ui, text: &str) {
@@ -73,7 +73,7 @@ impl Lines<'_> {
     }
 
     pub fn line(&self, ui: &mut Ui, name: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
-        if !self.words.is_empty() && !format!("{name} {detail}").to_lowercase().contains(self.words) {
+        if !self.words.is_empty() && !plain(&format!("{name} {detail}")).contains(self.words) {
             return;
         }
         let width = ui.available_width().min(LINE_WIDTH);
@@ -114,8 +114,9 @@ impl Lines<'_> {
     }
 }
 
-const ZOOMS: [(u16, &str); 8] =
-    [(80, "80 %"), (90, "90 %"), (100, "100 %"), (110, "110 %"), (125, "125 %"), (150, "150 %"), (175, "175 %"), (200, "200 %")];
+/// Les mêmes que ceux du clavier : au-delà, la fenêtre n'aurait plus la place de tout montrer.
+const ZOOMS: [(u16, &str); 7] =
+    [(80, "80 %"), (90, "90 %"), (100, "100 %"), (110, "110 %"), (125, "125 %"), (140, "140 %"), (160, "160 %")];
 
 impl Settings {
     pub fn new(cx: &Cx) -> Self {
@@ -131,7 +132,7 @@ impl Settings {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
         page_title(ui, "Réglages");
         text_field(ui, &mut self.search, "Chercher un réglage", "Chercher un réglage", 300.0);
-        let words = self.search.trim().to_lowercase();
+        let words = plain(self.search.trim());
         let lines = Lines { words: &words };
         account(ui, cx, &lines);
         self.sound.ui(ui, cx, &lines);
@@ -406,5 +407,13 @@ fn application(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
     });
     if lines.action(ui, "Raccourcis clavier", "Tous ceux de Spotify, et quelques autres.", "Voir", Tone::Quiet) {
         cx.open(Dialog::Shortcuts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn propose_les_memes_tailles_que_le_clavier() {
+        assert_eq!(super::ZOOMS.map(|(size, _)| f32::from(size) / 100.0), crate::app::ZOOMS);
     }
 }

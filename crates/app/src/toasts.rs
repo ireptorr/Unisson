@@ -4,10 +4,11 @@ use eframe::egui::{Align2, Area, Context, CursorIcon, Id, Order, Role, Sense, St
 
 use crate::cx::{Ask, Cx};
 use crate::theme::{LINE, RAISED, TEXT, body, mix};
-use crate::widgets::line;
+use crate::widgets::rows;
 
 const ENTRY: f32 = 0.16;
-const HEIGHT: f32 = 42.0;
+/// Air au-dessus et au-dessous du texte.
+const AIR: f32 = 11.0;
 
 /// Juste au-dessus de la barre du bas, dont `bar` est la hauteur. Sans elle, en haut : le bas
 /// de la fenêtre porte alors les commandes.
@@ -22,12 +23,15 @@ pub fn show(ctx: &Context, cx: &mut Cx, bar: Option<f32>) {
         if shown < 1.0 {
             ctx.request_repaint();
         }
+        let mut height = 0.0;
         let area = Area::new(id).order(Order::Foreground).anchor(anchor, vec2(0.0, away * (edge - 8.0 * (1.0 - shown))));
         area.show(ctx, |ui| {
             ui.set_opacity(shown);
-            let galley = line(ui, &notice.text, body(14.5), TEXT, width);
+            // Une phrase longue passe sur deux lignes : coupée, elle ne dirait plus rien.
+            let galley = rows(ui, &notice.text, body(14.5), TEXT, width, 3);
+            height = galley.size().y + 2.0 * AIR;
             let sense = if notice.friend.is_some() { Sense::click() } else { Sense::hover() };
-            let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 40.0, HEIGHT), sense);
+            let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 40.0, height), sense);
             response
                 .widget_info(|| WidgetInfo::labeled(if notice.friend.is_some() { Role::Button } else { Role::Status }, true, &notice.text));
             let fill = if notice.friend.is_some() && response.hovered() { mix(RAISED, LINE, 0.8) } else { RAISED };
@@ -40,6 +44,6 @@ pub fn show(ctx: &Context, cx: &mut Cx, bar: Option<f32>) {
                 cx.asks.push(Ask::Thread(Some(friend.clone())));
             }
         });
-        edge += HEIGHT + 8.0;
+        edge += height + 8.0;
     }
 }

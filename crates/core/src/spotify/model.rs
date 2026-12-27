@@ -235,11 +235,27 @@ pub mod raw {
     #[derive(Deserialize)]
     pub struct Paging<T> {
         // Spotify glisse des `null` à la place des éléments retirés du catalogue.
-        #[serde(default = "Vec::new")]
+        #[serde(default = "Vec::new", deserialize_with = "readable", bound(deserialize = "T: Deserialize<'de>"))]
         pub items: Vec<Option<T>>,
         #[serde(default)]
         pub total: u32,
         pub next: Option<String>,
+    }
+
+    /// Un élément que l'on ne sait pas lire manque ; il n'emporte pas la page entière.
+    fn readable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(items: D) -> Result<Vec<Option<T>>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Element<T> {
+            Known(T),
+            Other(serde::de::IgnoredAny),
+        }
+        let items = Option::<Vec<Element<T>>>::deserialize(items)?.unwrap_or_default();
+        let read = |item| match item {
+            Element::Known(item) => Some(item),
+            Element::Other(_) => None,
+        };
+        Ok(items.into_iter().map(read).collect())
     }
 
     impl<T> Paging<T> {
@@ -647,13 +663,13 @@ mod tests {
     fn accepte_l_ancienne_et_la_nouvelle_forme_des_playlists() {
         for field in ["track", "item"] {
             let json = format!(
-                r#"{{"items":[{{"{field}":{{"type":"track","uri":"spotify:track:a","name":"A","artists":[{{"id":null,"name":"X"}}],"duration_ms":5}}}},null,{{"{field}":null}},{{"added_at":"2026-01-02","{field}":{{"type":"episode","uri":"spotify:episode:e","name":"E","show":{{"id":"s","uri":"u","name":"S"}}}}}}],"total":4,"next":"suite"}}"#
+                r#"{{"items":[{{"{field}":{{"type":"track","uri":"spotify:track:a","name":"A","artists":[{{"id":null,"name":"X"}}],"duration_ms":5}}}},null,{{"{field}":null}},{{"{field}":{{"type":"track","uri":"spotify:track:x","name":null}}}},{{"added_at":"2026-01-02","{field}":{{"type":"episode","uri":"spotify:episode:e","name":"E","show":{{"id":"s","uri":"u","name":"S"}}}}}}],"total":4,"next":"suite"}}"#
             );
             let page = serde_json::from_str::<Paging<Row>>(&json).unwrap().map(100, Row::track);
             assert_eq!(page.items.len(), 2);
             assert!(page.items[1].is_episode() && page.items[1].artists[0].id.as_deref() == Some("s"));
             assert_eq!(page.items[1].added.as_deref(), Some("2026-01-02"));
-            assert_eq!((page.items[0].name.as_str(), page.next, page.total), ("A", Some(104), 4));
+            assert_eq!((page.items[0].name.as_str(), page.next, page.total), ("A", Some(105), 4));
         }
     }
 

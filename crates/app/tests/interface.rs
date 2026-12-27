@@ -211,6 +211,12 @@ fn parcourt_la_bibliotheque_et_lit() {
     window.click("Titres likés");
     window.see("Lire Nuit blanche");
     window.capture("15-likes");
+    // Un cœur retiré sort le titre de la liste ; la suite vient bien des titres likés, au-delà de ceux déjà chargés.
+    window.click("Ne plus liker Nuit blanche");
+    window.until("136 titres", |window| window.harness.query_by_label("lea · 136 titres").is_some());
+    window.click("Lire Marée haute");
+    window.until("lecture des titres likés", |window| window.state().player.context.as_deref() == Some(unisson_core::LIKED));
+    assert_eq!(player.sound().unwrap().0, uri(3));
 
     window.harness.key_press_modifiers(Modifiers::COMMAND, Key::L);
     window.settle();

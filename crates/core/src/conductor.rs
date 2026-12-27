@@ -13,7 +13,7 @@ use crate::Wake;
 use crate::discover::Discover;
 use crate::jam::{CHECK, Follower, Order, Outside};
 use crate::listens::{Listen, Listens};
-use crate::plan::Plan;
+use crate::plan::{Plan, Planned};
 use crate::player::{PageEvent, PageOrder, Status as PlayerStatus, Tuning, loudness};
 use crate::settings::{self, Last, Preferences, Settings};
 use crate::social::{Link, Status, now_ms};
@@ -40,6 +40,8 @@ const JAM_BATCH: usize = 20;
 const LIST_BATCH: usize = 100;
 /// Au-delà, le quota de Spotify ne suivrait pas : chaque titre coûte une requête.
 const QUEUE_BATCH: usize = 50;
+/// Titres d'une playlist ajoutés d'un coup à la file d'Unisson.
+const CARD_BATCH: usize = 500;
 /// Contextes lancés dont on se souvient.
 const RECENT: usize = 80;
 /// Rythme de relève d'un autre appareil, en lecture puis en pause.
@@ -259,6 +261,16 @@ pub enum Input {
         id: u64,
         error: Error,
     },
+    /// Spotify a refusé d'ajouter ces éléments à la bibliothèque, ou de les en retirer.
+    NotSaved {
+        uris: Vec<String>,
+        saved: bool,
+    },
+    /// Spotify n'a pas pris le titre choisi dans la file : tout y revient.
+    NotJumped {
+        items: Vec<Planned>,
+        error: Error,
+    },
     /// Passe au titre suivant.
     Skip,
     Radio {
@@ -322,6 +334,8 @@ pub struct Conductor {
     listening: Option<Listening>,
     /// Où reprendre au premier appui sur Lecture.
     resume: Option<Last>,
+    /// « Suivant » demandé avant que rien ne joue : passe au titre d'après dès que le son sort.
+    skip_first: bool,
     /// Derniers réglages du son donnés à la page.
     tuning: Option<Tuning>,
     page: Option<mpsc::Sender<PageOrder>>,
@@ -382,6 +396,18 @@ async fn known_in(api: &Api, playlist: &str) -> HashSet<String> {
     known
 }
 
+/// Les titres d'une playlist, page après page.
+async fn whole_playlist(api: &Api, id: &str) -> Result<Vec<Track>, Error> {
+    let mut tracks = Vec::new();
+    let mut next = Some(0);
+    while let Some(offset) = next.filter(|_| tracks.len() < CARD_BATCH) {
+        let page = api.playlist_tracks(id, offset).await?;
+        tracks.extend(page.items);
+        next = page.next;
+    }
+    Ok(tracks)
+}
+
 impl Conductor {
     pub fn new(parts: Parts) -> Self {
         let Parts { auth, api, discover, listens, link, jams, settings, inputs, wake, browser } = parts;
@@ -403,6 +429,7 @@ impl Conductor {
             followed: None,
             listening: None,
             resume: None,
+            skip_first: false,
             tuning: None,
             page: None,
             device: None,
@@ -445,9 +472,14 @@ impl Conductor {
 
     pub async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Input>) {
         self.link.restart();
+        let auth = Arc::clone(&self.auth);
         loop {
             let deadline = self.deadline();
             tokio::select! {
+                () = auth.revoked() => {
+                    self.session_changed();
+                    self.notify("Ta session Spotify a expiré. Reconnecte-toi.");
+                }
                 input = inbox.recv() => {
                     let Some(input) = input else { return };
                     self.handle(input).await;
@@ -686,6 +718,13 @@ impl Conductor {
                     self.state.player.saved = Some(saved);
                 }
             }
+            Input::NotSaved { uris, saved } => {
+                if uris.iter().any(|uri| self.state.player.is_current(uri)) {
+                    self.state.player.saved = Some(!saved);
+                }
+                self.state.refusals += 1;
+                self.state.library += 1;
+            }
             Input::Shuffled(on) => self.state.player.shuffle = on,
             Input::Repeated(mode) => self.state.player.repeat = mode,
             Input::SpotifyJam(jam) => {
@@ -720,6 +759,10 @@ impl Conductor {
                 self.plan.refused(id);
                 self.notify(Failure::from(error).to_string());
             }
+            Input::NotJumped { items, error } => {
+                self.plan.restore(items);
+                self.notify(Failure::from(error).to_string());
+            }
             Input::Skip => {
                 self.plan.skipped();
                 self.order(PageOrder::Next);
@@ -744,8 +787,14 @@ impl Conductor {
         self.state.devices.remote.is_none() && self.state.social.jam.is_none() && self.state.spotify_jam.room.is_none()
     }
 
+    /// Rien n'a encore joué ici : Spotify n'a ni titre en cours, ni file où ajouter.
+    fn idle(&self) -> bool {
+        self.here() && (self.resume.is_some() || self.state.player.track.is_none())
+    }
+
     fn hand_over_due(&self, now: Instant) -> Option<Instant> {
-        self.plan.head().filter(|_| self.here() && self.state.player.repeat != RepeatMode::Track)?;
+        // Sans lecteur, personne à qui le confier : l'échéance attend son retour.
+        self.plan.head().filter(|_| self.device.is_some() && self.here() && self.state.player.repeat != RepeatMode::Track)?;
         Some(now + self.state.player.left(now.into_std())?.saturating_sub(HAND_OVER + self.lead()))
     }
 
@@ -766,14 +815,23 @@ impl Conductor {
     }
 
     fn jump_to(&mut self, id: u64) {
-        let Some(device) = self.device.clone() else { return };
-        let Some((track, sent)) = self.plan.jump(id) else { return };
+        let idle = self.idle();
+        if !idle && self.device.is_none() {
+            return self.notify("Le lecteur n'est pas encore prêt.");
+        }
+        let Some(items) = self.plan.jump(id) else { return };
+        let Some(uri) = items.last().map(|item| item.track.uri.clone()) else { return };
+        let Some(device) = self.device.clone().filter(|_| !idle) else {
+            return self.play(Play { uris: vec![uri], ..Play::default() });
+        };
         let (api, inputs) = (Arc::clone(&self.api), self.inputs.clone());
         self.spawn(async move {
-            api.enqueue(&device, &track.uri).await?;
+            if let Err(error) = api.enqueue(&device, &uri).await {
+                return Ok(Some(Input::NotJumped { items, error }));
+            }
             tokio::time::sleep(QUEUE_SETTLE).await;
             // Ceux que Spotify avait déjà passent devant.
-            for _ in 0..sent {
+            for _ in items.iter().filter(|item| item.sent) {
                 let _ = inputs.send(Input::Skip);
             }
             Ok(Some(Input::Skip))
@@ -889,14 +947,18 @@ impl Conductor {
 
     fn play_resumed(&mut self) -> bool {
         let Some(last) = self.resume.take() else { return false };
-        let position_ms = last.position_ms;
-        let play = if last.context.is_some() {
-            Play { context: last.context, uris: Vec::new(), start: Some(last.track.uri), position_ms }
-        } else {
-            Play { context: None, uris: vec![last.track.uri], start: None, position_ms }
-        };
-        self.play(play);
+        let start = last.context.is_some().then(|| last.track.uri.clone());
+        self.play(Play { context: last.context, uris: vec![last.track.uri], start, position_ms: last.position_ms, ..Play::default() });
         true
+    }
+
+    /// « Suivant » alors que rien ne joue encore.
+    fn next_from_idle(&mut self) {
+        if let Some(track) = self.plan.take() {
+            self.play(Play { uris: vec![track.uri], ..Play::default() });
+        } else if self.play_resumed() {
+            self.skip_first = true;
+        }
     }
 
     // --- Lecteur -----------------------------------------------------------
@@ -1009,6 +1071,10 @@ impl Conductor {
         self.resume = None;
         self.ending = state.last();
         self.change_player(|player| player.apply(Some(state)));
+        if self.skip_first && !self.state.player.paused {
+            self.skip_first = false;
+            let _ = self.inputs.send(Input::Command(Command::Next));
+        }
     }
 
     fn change_player(&mut self, change: impl FnOnce(&mut crate::Player)) {
@@ -1168,6 +1234,7 @@ impl Conductor {
             self.remember(&context.clone());
         }
         self.resume = None;
+        self.skip_first = false;
         self.state.station = None;
         self.followed = None;
         self.plan.drop_automatic();
@@ -1187,13 +1254,28 @@ impl Conductor {
         };
         let api = Arc::clone(&self.api);
         let uri = play.uris.first().cloned();
+        let shuffle = play.shuffled && !self.state.player.shuffle;
         self.spawn(async move {
-            let mut result = api.play(&device, play.clone()).await;
+            let mut result = api.play(&device, &play).await;
             if matches!(result, Err(Error::NotFound)) {
                 tokio::time::sleep(DEVICE_RETRY).await;
-                result = api.play(&device, play).await;
+                result = api.play(&device, &play).await;
             }
-            Ok(result.err().map(|error| Input::PlayFailed { uri, error }))
+            if play.context.is_some()
+                && !play.uris.is_empty()
+                && matches!(result, Err(Error::NotFound | Error::Forbidden | Error::Unexpected(400..500)))
+            {
+                // Spotify ne déroule pas cette liste lui-même : on lui donne ses titres.
+                result = api.play(&device, &Play { context: None, start: None, ..play }).await;
+            }
+            if let Err(error) = result {
+                return Ok(Some(Input::PlayFailed { uri, error }));
+            }
+            if !shuffle {
+                return Ok(None);
+            }
+            tokio::time::sleep(DEVICE_RETRY).await;
+            api.shuffle(&device, true).await.map(|()| Some(Input::Shuffled(true)))
         });
     }
 
@@ -1208,12 +1290,9 @@ impl Conductor {
         let order = self.follower.step(jam.playback.as_ref(), &self.state.player, social.server_now(), now);
         match order {
             None => return false,
-            Some(Order::Play { uri, position }) => self.play(Play {
-                context: None,
-                uris: vec![uri],
-                start: None,
-                position_ms: u64::try_from(position.as_millis()).unwrap_or(0),
-            }),
+            Some(Order::Play { uri, position }) => {
+                self.play(Play { uris: vec![uri], position_ms: u64::try_from(position.as_millis()).unwrap_or(0), ..Play::default() })
+            }
             Some(Order::Pause) => self.pause_locally(),
             Some(Order::Resume) => self.order(PageOrder::Resume),
             Some(Order::Seek(position)) => self.seek_locally(position),
@@ -1246,7 +1325,7 @@ impl Conductor {
             if self.state.player.track.is_none()
                 && let Some(track) = self.plan.take()
             {
-                return self.play(Play { context: None, uris: vec![track.uri], start: None, position_ms: 0 });
+                return self.play(Play { uris: vec![track.uri], ..Play::default() });
             }
         }
         let social = &self.state.social;
@@ -1359,13 +1438,10 @@ impl Conductor {
         }
         // Spotify mélange la suite, mais commence toujours par le titre demandé.
         let start = (!playable.is_empty()).then(|| playable[pick()].uri.clone());
-        self.play(Play { context, uris: Vec::new(), start, position_ms: 0 });
-        if self.target().is_some() && !self.state.player.shuffle {
-            self.with_device(move |api, device| async move {
-                tokio::time::sleep(DEVICE_RETRY).await;
-                api.shuffle(&device, true).await.map(|()| Some(Input::Shuffled(true)))
-            });
-        }
+        let mut uris: Vec<String> = playable.iter().map(|track| track.uri.clone()).collect();
+        crate::random::shuffle(&mut uris);
+        uris.truncate(LIST_BATCH);
+        self.play(Play { context, uris, start, shuffled: true, ..Play::default() });
     }
 
     /// Spotify lit une liste entière sans rien sauter : pour en ôter des titres, il faut les lui donner un par un.
@@ -1377,7 +1453,7 @@ impl Conductor {
         if self.state.social.jam.is_none() {
             let context = self.without_explicit(context, tracks);
             let uris = tracks.iter().filter(|track| self.allows(track)).take(LIST_BATCH).map(|track| track.uri.clone()).collect();
-            return self.play(Play { context, uris, start: None, position_ms: 0 });
+            return self.play(Play { context, uris, ..Play::default() });
         }
         let mut shared = tracks.iter().filter_map(shareable).take(JAM_BATCH);
         let Some(first) = shared.next() else {
@@ -1467,20 +1543,24 @@ impl Conductor {
                 }
                 self.play(Play {
                     context: Some(context),
-                    uris: Vec::new(),
                     start: Some(track.uri),
                     position_ms: u64::try_from(position.as_millis()).unwrap_or(0),
+                    ..Play::default()
                 });
             }
             Command::Enqueue(track) => self.enqueue(track),
             Command::EnqueueAll(tracks) => self.enqueue_all(tracks),
             Command::PlayNext(tracks) => self.play_next(tracks),
             Command::EnqueueCard { card, first } => {
-                let api = Arc::clone(&self.api);
+                let (api, discover) = (Arc::clone(&self.api), Arc::clone(&self.discover));
                 self.spawn(async move {
                     let tracks = match card.kind {
                         Kind::Album => api.album(&card.id).await?.tracks,
-                        Kind::Playlist => api.playlist_tracks(&card.id, 0).await?.items,
+                        Kind::Playlist => match whole_playlist(&api, &card.id).await {
+                            // Spotify garde pour lui le contenu de ses propres playlists.
+                            Err(error @ (Error::Forbidden | Error::NotFound)) => discover.contents(&card.uri).await.map_err(|_| error)?,
+                            read => read?,
+                        },
                         Kind::Artist => api.popular(&card.id, &card.name).await?,
                         Kind::Show | Kind::Book => return Err(Error::NotFound),
                     };
@@ -1510,6 +1590,7 @@ impl Conductor {
                 }
             },
             Command::Toggle => self.toggle(),
+            Command::Next if self.idle() => self.next_from_idle(),
             Command::Next if self.here() && self.plan.head().is_some() && self.state.player.track.is_some() => self.hand_over(true),
             Command::Next if self.to_follow().is_some() => self.find_following(true),
             Command::Next => {
@@ -1548,11 +1629,31 @@ impl Conductor {
             }
             Command::Shuffle => {
                 let on = !self.state.player.shuffle;
-                self.with_device(move |api, device| async move { api.shuffle(&device, on).await.map(|()| Some(Input::Shuffled(on))) });
+                let inputs = self.inputs.clone();
+                // Le bouton répond tout de suite ; il revient en arrière si Spotify refuse.
+                self.state.player.shuffle = on;
+                let asked = self.with_device(move |api, device| async move {
+                    let done = api.shuffle(&device, on).await;
+                    let _ = inputs.send(Input::Shuffled(on == done.is_ok()));
+                    done.map(|()| None)
+                });
+                if !asked {
+                    self.state.player.shuffle = !on;
+                }
             }
             Command::Repeat => {
-                let mode = self.state.player.repeat.next();
-                self.with_device(move |api, device| async move { api.repeat(&device, mode).await.map(|()| Some(Input::Repeated(mode))) });
+                let before = self.state.player.repeat;
+                let mode = before.next();
+                let inputs = self.inputs.clone();
+                self.state.player.repeat = mode;
+                let asked = self.with_device(move |api, device| async move {
+                    let done = api.repeat(&device, mode).await;
+                    let _ = inputs.send(Input::Repeated(if done.is_ok() { mode } else { before }));
+                    done.map(|()| None)
+                });
+                if !asked {
+                    self.state.player.repeat = before;
+                }
             }
 
             Command::Sleep(sleep) => {
@@ -1566,9 +1667,15 @@ impl Conductor {
 
             Command::Save { uri, name, saved } => self.save(uri, name, saved),
             Command::SaveTracks { uris, saved } => {
-                let api = Arc::clone(&self.api);
+                if uris.iter().any(|uri| self.state.player.is_current(uri)) {
+                    self.state.player.saved = Some(saved);
+                }
+                let (api, inputs) = (Arc::clone(&self.api), self.inputs.clone());
                 self.spawn(async move {
-                    api.set_saved(&uris, saved).await?;
+                    if let Err(error) = api.set_saved(&uris, saved).await {
+                        let _ = inputs.send(Input::NotSaved { uris, saved });
+                        return Err(error);
+                    }
                     let verb = if saved { "ajoutés à" } else { "retirés de" };
                     Ok(Some(Input::Library(Some(format!("{} titres {verb} tes titres likés.", uris.len())))))
                 });
@@ -1686,14 +1793,14 @@ impl Conductor {
                 None => self.notify("Ce titre ne se partage pas."),
             },
             Command::CreateSpotifyJamWith(track) => {
-                self.play(Play { context: None, uris: vec![track.uri], start: None, position_ms: 0 });
+                self.play(Play { uris: vec![track.uri], ..Play::default() });
                 self.ask_spotify(Ask::Create);
             }
             Command::PlayUri(uri) => {
                 if self.state.social.jam.is_some() {
                     return self.notify("Quitte d'abord ton jam Unisson.");
                 }
-                self.play(Play { context: None, uris: vec![uri], start: None, position_ms: 0 });
+                self.play(Play { uris: vec![uri], ..Play::default() });
             }
             Command::ListenHere => {
                 self.with_device(|api, device| async move { api.transfer(&device, true).await.map(|()| None) });
@@ -1724,13 +1831,10 @@ impl Conductor {
                 None => self.notify("Ce titre ne se partage pas."),
             };
         }
-        let play = if self.without_explicit(context.clone(), tracks).is_some() {
-            Play { context, uris: Vec::new(), start: Some(track.uri.clone()), position_ms: 0 }
-        } else {
-            let uris = tracks[start..].iter().filter(|track| self.allows(track)).take(LIST_BATCH).map(|track| track.uri.clone()).collect();
-            Play { context: None, uris, start: None, position_ms: 0 }
-        };
-        self.play(play);
+        let context = self.without_explicit(context, tracks);
+        let uris = tracks[start..].iter().filter(|track| self.allows(track)).take(LIST_BATCH).map(|track| track.uri.clone()).collect();
+        let start = context.is_some().then(|| track.uri.clone());
+        self.play(Play { context, uris, start, ..Play::default() });
     }
 
     fn seek(&mut self, position: Duration) {
@@ -1753,13 +1857,20 @@ impl Conductor {
         self.spawn(async move { Ok(change.await.err().map(|error| Input::Contents(Some(Failure::from(error).to_string())))) });
     }
 
-    fn with_device<F>(&mut self, work: impl FnOnce(Arc<Api>, String) -> F)
+    /// Faux si aucun lecteur n'est prêt.
+    fn with_device<F>(&mut self, work: impl FnOnce(Arc<Api>, String) -> F) -> bool
     where
         F: Future<Output = Result<Option<Input>, Error>> + Send + 'static,
     {
         match self.target() {
-            Some(device) => self.spawn(work(Arc::clone(&self.api), device)),
-            None => self.notify("Le lecteur n'est pas encore prêt."),
+            Some(device) => {
+                self.spawn(work(Arc::clone(&self.api), device));
+                true
+            }
+            None => {
+                self.notify("Le lecteur n'est pas encore prêt.");
+                false
+            }
         }
     }
 
@@ -1772,7 +1883,7 @@ impl Conductor {
         let (api, inputs) = (Arc::clone(&self.api), self.inputs.clone());
         self.spawn(async move {
             if let Err(error) = api.set_saved(std::slice::from_ref(&uri), saved).await {
-                let _ = inputs.send(Input::Saved { uri, saved: !saved });
+                let _ = inputs.send(Input::NotSaved { uris: vec![uri], saved });
                 return Err(error);
             }
             let verb = if saved { "ajouté à" } else { "retiré de" };

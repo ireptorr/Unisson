@@ -17,6 +17,8 @@ pub struct Chunks<T> {
     pending: Option<Remote<Page<T>>>,
     /// Remplaçants des éléments montrés, en cours d'arrivée : rien ne disparaît pendant une relecture.
     fresh: Option<Vec<T>>,
+    /// Compare deux éléments, quand une relecture peut s'arrêter dès qu'elle retrouve ce qui est montré.
+    same: Option<fn(&T, &T) -> bool>,
     everything: bool,
 }
 
@@ -31,9 +33,17 @@ impl<T> Default for Chunks<T> {
             next: Some(0),
             pending: None,
             fresh: None,
+            same: None,
             everything: false,
         }
     }
+}
+
+/// Combien d'éléments montrés le début relu remplace, si la suite des deux listes est la même.
+fn meeting<T>(fresh: &[T], total: usize, shown: &[T], known: usize, same: fn(&T, &T) -> bool) -> Option<usize> {
+    let kept = (fresh.len() + known).checked_sub(total)?;
+    let (last, before) = (fresh.last()?, kept.checked_sub(1)?);
+    shown.get(before).is_some_and(|item| same(item, last)).then_some(kept)
 }
 
 impl<T: Clone> Chunks<T> {
@@ -57,6 +67,17 @@ impl<T: Clone> Chunks<T> {
 
     /// Relit depuis le début, en gardant ce qui est montré jusqu'à l'arrivée du reste.
     pub fn reload(&mut self) {
+        self.same = None;
+        self.reread();
+    }
+
+    /// Relit seulement le haut de la liste, où tout ce qui est nouveau arrive, tant que le reste concorde.
+    pub fn reload_top(&mut self, same: fn(&T, &T) -> bool) {
+        self.same = Some(same);
+        self.reread();
+    }
+
+    fn reread(&mut self) {
         self.pending = None;
         self.failure = None;
         if self.ready {
@@ -86,11 +107,19 @@ impl<T: Clone> Chunks<T> {
         match self.pending.as_ref().and_then(Remote::get) {
             Some(Ok(page)) => {
                 self.pending = None;
-                self.total = page.total as usize;
+                let known = std::mem::replace(&mut self.total, page.total as usize);
                 self.next = page.next;
                 match &mut self.fresh {
                     Some(fresh) => {
                         fresh.extend(page.items.iter().cloned());
+                        if let Some(kept) = self.same.and_then(|same| meeting(fresh, self.total, &self.items, known, same)) {
+                            // La suite est déjà là : elle ne fait que glisser.
+                            self.items.splice(..kept, std::mem::take(fresh));
+                            self.next = (self.items.len() < self.total).then(|| u32::try_from(self.items.len()).unwrap_or(u32::MAX));
+                            self.fresh = None;
+                            self.revision += 1;
+                            return;
+                        }
                         if let Some(next) = page.next.filter(|_| fresh.len() < self.items.len()) {
                             self.pending = Some(load(next));
                             return;
@@ -150,5 +179,25 @@ impl<T: Clone> Chunks<T> {
             self.pending = Some(load(next));
         }
         widgets::skeleton(ui, 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::meeting;
+
+    #[test]
+    fn retrouve_la_suite_apres_une_relecture() {
+        let same = |a: &u32, b: &u32| a == b;
+        let shown: Vec<u32> = (0..100).collect();
+        // Rien n'a changé, un titre de plus en haut, puis deux de moins.
+        assert_eq!(meeting(&shown[..50], 137, &shown, 137, same), Some(50));
+        let more: Vec<u32> = [900].into_iter().chain(0..49).collect();
+        assert_eq!(meeting(&more, 138, &shown, 137, same), Some(49));
+        let less: Vec<u32> = (2..52).collect();
+        assert_eq!(meeting(&less, 135, &shown, 137, same), Some(52));
+        // Un titre retiré plus bas : il faut tout relire.
+        assert_eq!(meeting(&shown[..50], 136, &shown, 137, same), None);
+        assert_eq!(meeting(&[], 0, &shown, 137, same), None);
     }
 }

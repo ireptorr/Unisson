@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use eframe::egui::{Color32, CursorIcon, Frame, Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use unisson_core::model::{Card, Episode, Home as Data, Kind, Track};
-use unisson_core::{ArtistMore, Command, Remote, Section, SpotifyJamStep};
+use unisson_core::{ArtistMore, Command, LIKED, Remote, Section, SpotifyJamStep};
 
 use super::{Route, shows};
-use crate::cards::{card_route, cards, halo, picture, play_card};
+use crate::cards::{Heard, card_route, cards, halo, heard, picture, play_or_pause};
 use crate::cx::Cx;
 use crate::format::greeting;
 use crate::icons;
@@ -332,23 +332,19 @@ fn shortcut(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, card: Option<&Card>) -
     } else {
         liked_art(ui, art, 8.0, 22.0);
     }
-    let playing = card.is_some_and(|card| cx.state.player.context.as_ref() == Some(&card.uri));
-    let room = rect.right() - art.right() - if hovered && card.is_some() { 64.0 } else { 26.0 };
+    let uri = card.map_or(LIKED, |card| card.uri.as_str());
+    let Heard { here: playing, running } = heard(cx, uri);
+    let room = rect.right() - art.right() - if hovered { 64.0 } else { 26.0 };
     let words = widgets::rows(ui, name, strong(14.0), if playing { music() } else { TEXT }, room, 2);
     ui.painter().galley(pos2(art.right() + 13.0, rect.center().y - words.size().y / 2.0), words, TEXT);
-    if let Some(card) = card.filter(|_| hovered) {
-        let here = playing && !cx.state.player.paused;
-        let label = format!("{} {}", if here { "Mettre en pause" } else { "Lancer" }, card.name);
+    if hovered {
+        let label = format!("{} {name}", if running { "Mettre en pause" } else { "Lancer" });
         let center = pos2(rect.right() - 30.0, rect.center().y);
-        if widgets::play_circle(ui, center, 19.0, id.with("lire"), &label, here).clicked() {
-            if here {
-                cx.send(Command::Toggle)
-            } else {
-                play_card(cx, card)
-            }
+        if widgets::play_circle(ui, center, 19.0, id.with("lire"), &label, running).clicked() {
+            play_or_pause(cx, uri);
             return Some(tone);
         }
-    } else if playing && !cx.state.player.paused {
+    } else if running {
         widgets::bars(ui, pos2(rect.right() - 20.0, rect.center().y), music());
     }
     if open.clicked() {

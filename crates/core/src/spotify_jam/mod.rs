@@ -13,10 +13,11 @@ mod friends;
 mod link;
 pub mod wire;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::{FutureExt, StreamExt};
 use librespot_core::SessionConfig;
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
@@ -36,6 +37,8 @@ const REFRESH: Duration = Duration::from_secs(12);
 const REFRESH_FRIENDS: Duration = Duration::from_secs(60);
 /// Au-delà, le panneau ne sert plus et chaque nom coûte une demande.
 const MOST_FRIENDS: usize = 50;
+/// Noms demandés en même temps.
+const TOGETHER: usize = 8;
 /// Noms de titres gardés en mémoire.
 const MOST_SONGS: usize = 500;
 const PROFILE_PLAYLISTS: u32 = 50;
@@ -151,6 +154,11 @@ pub fn auth(http: reqwest::Client, secrets: Arc<Secrets>, accounts: String, orig
 
 /// Quelqu'un à lire, et où rendre son profil.
 pub type ProfileAsk = (String, oneshot::Sender<Result<SpotifyProfile>>);
+
+enum Learned {
+    Person(Result<friends::Person>, String),
+    Song(Result<friends::Song>, String),
+}
 
 struct Jams {
     auth: Arc<Auth>,
@@ -416,6 +424,8 @@ impl Jams {
         if !std::mem::replace(&mut self.feed_noted, true) {
             tracing::info!(count = listens.len(), shape = friends::shape(&feed), "forme de l'activité d'écoute");
         }
+        let shown = || listens.iter().take(MOST_FRIENDS);
+        self.learn(shown().map(|listen| listen.user.clone()).collect(), shown().map(|listen| listen.track_uri.clone()).collect()).await;
         let mut found = Vec::new();
         for listen in listens.into_iter().take(MOST_FRIENDS) {
             let person = self.person(&listen.user).await;
@@ -431,6 +441,39 @@ impl Jams {
             });
         }
         Ok(found)
+    }
+
+    /// Lit ensemble les noms encore inconnus : un par un, une longue liste ferait attendre tout le reste.
+    async fn learn(&mut self, people: HashSet<String>, songs: HashSet<String>) {
+        let people = people.into_iter().filter(|id| !self.people.contains_key(id)).map(|id| {
+            let mut door = self.door.clone();
+            async move { Learned::Person(door.get(&friends::person_path(&id, 0, 0)).await, id) }.boxed()
+        });
+        let songs = songs.into_iter().filter(|uri| !self.songs.contains_key(uri)).filter_map(|uri| {
+            let mut door = self.door.clone();
+            let path = friends::song_path(&uri)?;
+            Some(async move { Learned::Song(door.get(&path).await, uri) }.boxed())
+        });
+        let asked: Vec<_> = people.chain(songs).collect();
+        if asked.is_empty() {
+            return;
+        }
+        if self.songs.len() >= MOST_SONGS {
+            self.songs.clear();
+        }
+        let mut answers = futures_util::stream::iter(asked).buffer_unordered(TOGETHER);
+        while let Some(answer) = answers.next().await {
+            match answer {
+                Learned::Person(Ok(person), id) => {
+                    self.people.insert(id, person);
+                }
+                Learned::Song(Ok(song), uri) => {
+                    self.songs.insert(uri, song);
+                }
+                // Redemandé au moment de l'afficher.
+                Learned::Person(Err(_), _) | Learned::Song(Err(_), _) => {}
+            }
+        }
     }
 
     /// Le nom de quelqu'un, demandé une seule fois. Vide si Spotify ne le donne pas.
