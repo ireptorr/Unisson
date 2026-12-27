@@ -232,7 +232,7 @@ fn add(chat: &str, content: wire::Content) -> wire::Submit {
 /// Pourquoi un message n'est pas parti.
 fn refusal(error: &Error) -> &'static str {
     match error {
-        Error::Forbidden | Error::NotFound | Error::Unexpected(400..500) => {
+        Error::Forbidden | Error::Refused | Error::NotFound | Error::Unexpected(400..500) => {
             "Spotify refuse : partage d'abord un Jam ou une playlist avec cette personne."
         }
         Error::RateLimited(_) => "Spotify demande une pause. Réessaie dans une minute.",

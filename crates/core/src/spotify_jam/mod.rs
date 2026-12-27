@@ -292,7 +292,7 @@ impl Jams {
         self.show(Step::Ready, room);
         self.notify(match error {
             Error::NotFound => "Ce Jam n'existe plus, ou le lien est incomplet.".to_owned(),
-            Error::Forbidden => "Spotify refuse l'accès à ce Jam.".to_owned(),
+            Error::Forbidden | Error::Refused => "Spotify refuse l'accès à ce Jam.".to_owned(),
             Error::Unexpected(_) => "Spotify a refusé cette demande. Ses Jams ont peut-être changé.".to_owned(),
             other => Failure::from(other.clone()).to_string(),
         });

@@ -11,7 +11,7 @@ use crate::discover::Discover;
 use crate::spotify::{Error, Result};
 use crate::spotify_jam::Operation;
 
-const CANVAS: Operation = Operation { name: "canvas", hash: "575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f" };
+const CANVAS: Operation = Operation { name: "canvas", hashes: &["575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f"] };
 const MAX_BYTES: usize = 12 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -223,11 +223,10 @@ impl Core {
         cache::obey(&config.data);
         let settings = Arc::new(Settings::load(&config.data));
         let proxy = settings.get().preferences.proxy;
-        let http = network::through(reqwest::Client::builder(), proxy.as_deref())
-            .timeout(HTTP_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Unisson/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let client = || {
+            network::through(reqwest::Client::builder(), proxy.as_deref()).timeout(HTTP_TIMEOUT).redirect(reqwest::redirect::Policy::none())
+        };
+        let http = client().user_agent(concat!("Unisson/", env!("CARGO_PKG_VERSION"))).build()?;
         let (inputs, inbox) = mpsc::unbounded_channel();
         let secrets = Arc::new(Secrets::new(&config.data));
         let auth = Arc::new(Auth::new(
@@ -242,7 +241,7 @@ impl Core {
         let link = Link::start(http.clone(), Arc::clone(&auth), Arc::clone(&secrets), Arc::clone(&settings), inputs.clone());
         let key = random::secret();
         let jam_auth = Arc::new(spotify_jam::auth(http.clone(), Arc::clone(&secrets), config.spotify_accounts, &origin));
-        let door = Door::new(Arc::clone(&jam_auth), http.clone(), config.spotify_jams, proxy.as_deref());
+        let door = Door::new(Arc::clone(&jam_auth), http.clone(), client().build()?, config.spotify_jams, proxy.as_deref());
         let (jams, profiles) = spotify_jam::start(Arc::clone(&jam_auth), http.clone(), door.clone(), inputs.clone());
         let discover = Arc::new(Discover::new(Arc::clone(&api), http.clone(), door, config.open_data));
         let listens = Arc::new(Listens::load(&config.data));

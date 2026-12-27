@@ -51,6 +51,8 @@ const EPISODES: [&str; 5] =
 const PLAYLISTS: [&str; 7] =
     ["Route de nuit", "Pour cuisiner", "Matins lents", "Été en boucle", "Concentration", "À faire écouter à Tom", "Vieux disques"];
 const PLAYLIST_TRACKS: usize = 24;
+/// Début d'une empreinte que ce Spotify ne connaît plus : celle de la fiche d'un concert.
+const STALE: &str = "21afefc1";
 /// Liste que Spotify montre, mais refuse de lancer depuis une autre application.
 pub const LOCKED: &str = "spotify:playlist:p000000000000000000099";
 /// Identifiant d'une enceinte connectée au même compte.
@@ -399,8 +401,16 @@ const MIXES: [(&str, &str); 6] = [
 ];
 
 /// Les pages de l'application de Spotify.
-async fn pages(State(shared): State<Arc<Shared>>, body: Bytes) -> Json<Value> {
+async fn pages(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
+    // Comme le vrai : un logiciel inconnu est refusé avant même d'être écouté.
+    let named = headers.get("user-agent").and_then(|name| name.to_str().ok());
+    if named.is_some_and(|name| !name.starts_with("Spotify") && !name.starts_with("Mozilla")) {
+        return (StatusCode::FORBIDDEN, "Client/request not allowed").into_response();
+    }
     let order: Value = serde_json::from_slice(&body).unwrap();
+    if order["extensions"]["persistedQuery"]["sha256Hash"].as_str().unwrap().starts_with(STALE) {
+        return (StatusCode::PRECONDITION_FAILED, "Invalid query hash").into_response();
+    }
     let catalog = &shared.catalog;
     let sources = |number: usize| json!([{ "url": format!("{}/image/{}", catalog.0, number % 24), "width": 640 }]);
     let artist = |number: usize| {
@@ -535,7 +545,7 @@ async fn pages(State(shared): State<Arc<Shared>>, body: Bytes) -> Json<Value> {
             json!({ "data": { "trackUnion": { "canvas": canvas } } })
         }
         _ => json!({ "errors": [{ "message": "PersistedQueryNotFound" }] }),
-    })
+    }).into_response()
 }
 
 /// Une image de vidéo, en hauteur comme sur un téléphone.

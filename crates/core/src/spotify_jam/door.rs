@@ -18,6 +18,8 @@ const COMMON: &str = "https://spclient.wg.spotify.com";
 const PAGES: &str = "https://api-partner.spotify.com";
 const QUERY: &str = "/pathfinder/v2/query";
 const SPEECH: &str = "/client-tts/v1/fulfill";
+/// Lettres gardées d'une explication de Spotify, pour le journal.
+const REASON: usize = 160;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Une seule session pour toutes les copies : chacune compterait comme un appareil de plus.
@@ -25,6 +27,9 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Door {
     auth: Arc<Auth>,
     http: reqwest::Client,
+    /// Sans nom de navigateur : les pages internes répondent 403 à tous ceux qu'elles ne connaissent pas,
+    /// mais acceptent une demande qui n'en donne aucun.
+    unnamed: reqwest::Client,
     proxy: Option<url::Url>,
     fake: Option<String>,
     session: Arc<Mutex<Option<Session>>>,
@@ -33,10 +38,11 @@ pub struct Door {
 }
 
 /// Une demande enregistrée chez Spotify, que l'on ne désigne que par son nom et son empreinte.
+/// Spotify en change de temps en temps : les suivantes servent quand il ne connaît plus la première.
 #[derive(Debug, Clone, Copy)]
 pub struct Operation {
     pub name: &'static str,
-    pub hash: &'static str,
+    pub hashes: &'static [&'static str],
 }
 
 fn refused(error: &librespot_core::Error) -> Error {
@@ -50,11 +56,20 @@ fn refused(error: &librespot_core::Error) -> Error {
     }
 }
 
+fn failure(status: u16) -> Error {
+    match status {
+        403 => Error::Refused,
+        404 => Error::NotFound,
+        429 => Error::RateLimited(60),
+        other => Error::Unexpected(other),
+    }
+}
+
 impl Door {
-    pub fn new(auth: Arc<Auth>, http: reqwest::Client, fake: Option<String>, proxy: Option<&str>) -> Self {
+    pub fn new(auth: Arc<Auth>, http: reqwest::Client, unnamed: reqwest::Client, fake: Option<String>, proxy: Option<&str>) -> Self {
         // Cette connexion-là ne sait passer que par un serveur HTTP.
         let proxy = proxy.and_then(|proxy| url::Url::parse(proxy).ok()).filter(|url| url.scheme() == "http");
-        Self { auth, http, fake, proxy, session: Arc::default(), opening: Arc::default() }
+        Self { auth, http, unnamed, fake, proxy, session: Arc::default(), opening: Arc::default() }
     }
 
     pub fn close(&mut self) {
@@ -91,19 +106,41 @@ impl Door {
 
     /// Une page de l'application de Spotify.
     pub async fn page(&mut self, operation: Operation, variables: serde_json::Value) -> Result<serde_json::Value> {
-        let body = serde_json::json!({
-            "operationName": operation.name,
-            "variables": variables,
-            "extensions": { "persistedQuery": { "version": 1, "sha256Hash": operation.hash } },
-        });
-        let answer: serde_json::Value =
-            read(QUERY, &self.common(Method::POST, PAGES, QUERY, "application/json", body.to_string().into_bytes()).await?)?;
-        // Un refus arrive avec un code de réussite.
-        if answer.get("errors").and_then(serde_json::Value::as_array).is_some_and(|errors| !errors.is_empty()) {
-            tracing::warn!(operation = operation.name, "page refusée par Spotify");
-            return Err(Error::Forbidden);
+        for hash in operation.hashes {
+            let body = serde_json::json!({
+                "operationName": operation.name,
+                "variables": variables,
+                "extensions": { "persistedQuery": { "version": 1, "sha256Hash": hash } },
+            });
+            let response = self.ask(Method::POST, PAGES, QUERY, "application/json", body.to_string().into_bytes()).await?;
+            let status = response.status().as_u16();
+            let bytes = response.bytes().await?;
+            if status == 412 {
+                tracing::warn!(operation = operation.name, "empreinte périmée");
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                let reason: String = String::from_utf8_lossy(&bytes).chars().take(REASON).collect();
+                tracing::warn!(operation = operation.name, status, reason, "page refusée par Spotify");
+                return Err(failure(status));
+            }
+            let answer: serde_json::Value = read(QUERY, &bytes)?;
+            // Un refus arrive avec un code de réussite.
+            let Some(error) = answer.pointer("/errors/0") else { return Ok(answer) };
+            let reason: String =
+                error.get("message").and_then(serde_json::Value::as_str).unwrap_or_default().chars().take(REASON).collect();
+            tracing::warn!(operation = operation.name, reason, "page refusée ou incomplète");
+            if reason.contains("PersistedQueryNotFound") {
+                continue;
+            }
+            // Il manque parfois un détail à une page par ailleurs lisible.
+            let filled = |data: &serde_json::Map<String, serde_json::Value>| data.values().any(|value| !value.is_null());
+            if answer.get("data").and_then(serde_json::Value::as_object).is_some_and(filled) {
+                return Ok(answer);
+            }
+            return Err(Error::Refused);
         }
-        Ok(answer)
+        Err(Error::Unexpected(412))
     }
 
     /// Pays du compte et jeton, que demande l'accueil.
@@ -162,23 +199,19 @@ impl Door {
             return Ok(response.bytes().await?.to_vec());
         }
         tracing::warn!(path = path.split('?').next(), status, "adresse commune refusée");
-        Err(match status {
-            403 => Error::Forbidden,
-            404 => Error::NotFound,
-            429 => Error::RateLimited(60),
-            other => Error::Unexpected(other),
-        })
+        Err(failure(status))
     }
 
     /// Une demande signée comme celles de l'application de Spotify, sans juger la réponse.
     async fn ask(&mut self, method: Method, host: &str, path: &str, kind: &'static str, body: Vec<u8>) -> Result<reqwest::Response> {
         let work = async {
+            let http = if host == PAGES { self.unnamed.clone() } else { self.http.clone() };
             let mut request = if let Some(fake) = &self.fake {
-                self.http.request(method, format!("{fake}{path}")).bearer_auth(self.auth.token().await?)
+                http.request(method, format!("{fake}{path}")).bearer_auth(self.auth.token().await?)
             } else {
                 let session = self.session().await?;
                 let token = session.login5().auth_token().await.map_err(|error| refused(&error))?;
-                let request = self.http.request(method, format!("{host}{path}")).bearer_auth(token.access_token);
+                let request = http.request(method, format!("{host}{path}")).bearer_auth(token.access_token);
                 match session.spclient().client_token().await {
                     Ok(client) => request.header("client-token", client),
                     Err(_) => request,
