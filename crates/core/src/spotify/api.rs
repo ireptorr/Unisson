@@ -16,6 +16,7 @@ use super::model::{
     Album, Card, Device, Episode, Group, Home, Kind, Me, Page, Period, Playback, Playlist, PlaylistEdit, Search, Show, Track, raw,
 };
 use super::{Auth, Error, Result};
+use crate::files::Files;
 
 const MINUTE: Duration = Duration::from_secs(60);
 const LIBRARY: Duration = Duration::from_secs(5 * 60);
@@ -94,6 +95,8 @@ pub struct Api {
     cache: Cache,
     blocked_until: Mutex<Option<Instant>>,
     slots: Semaphore,
+    /// Les fichiers de cet ordinateur, que des playlists peuvent contenir.
+    files: Arc<Files>,
 }
 
 type Query<'a> = &'a [(&'a str, &'a str)];
@@ -115,8 +118,8 @@ fn checked(id: &str) -> Result<&str> {
 }
 
 impl Api {
-    pub fn new(http: reqwest::Client, auth: Arc<Auth>, base: String) -> Self {
-        Self { http, auth, base, cache: Cache::default(), blocked_until: Mutex::new(None), slots: Semaphore::new(PARALLEL) }
+    pub fn new(http: reqwest::Client, auth: Arc<Auth>, base: String, files: Arc<Files>) -> Self {
+        Self { files, http, auth, base, cache: Cache::default(), blocked_until: Mutex::new(None), slots: Semaphore::new(PARALLEL) }
     }
 
     /// Au changement de compte, rien de l'ancien ne doit rester.
@@ -356,7 +359,10 @@ impl Api {
 
     /// Spotify garde pour lui le contenu de ses propres playlists.
     pub async fn playlist_tracks(&self, id: &str, offset: u32) -> Result<Page<Track>> {
-        self.page(&format!("/v1/playlists/{}/items", checked(id)?), offset, LIBRARY, raw::Row::track).await
+        self.page(&format!("/v1/playlists/{}/items", checked(id)?), offset, LIBRARY, |row: raw::Row| {
+            row.track().map(|track| self.files.known(track))
+        })
+        .await
     }
 
     pub async fn track(&self, id: &str) -> Result<Track> {

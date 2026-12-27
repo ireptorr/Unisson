@@ -61,7 +61,8 @@ impl Activity {
     /// Ce que Discord doit montrer. `None` en pause, sans titre, ou si l'utilisateur ne veut pas.
     fn of(state: &State) -> Option<Self> {
         let player = &state.player;
-        let track = player.track.as_ref().filter(|_| state.session.preferences.discord && !player.paused)?;
+        let track =
+            player.track.as_ref().filter(|_| state.session.preferences.discord && !state.session.preferences.private && !player.paused)?;
         let now = std::time::Instant::now();
         let millis = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
         let start_ms = now_ms().saturating_sub(millis(player.position_at(now).div_f32(player.speed())));

@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::conductor::Input;
+use crate::files::Files;
 use crate::player::{PageEvent, PageOrder};
 use crate::spotify::{Auth, Error};
 
@@ -32,6 +33,7 @@ const ORDERS: usize = 64;
 struct Local {
     auth: Arc<Auth>,
     jam_auth: Arc<Auth>,
+    files: Arc<Files>,
     inputs: mpsc::UnboundedSender<Input>,
     origin: String,
     key: String,
@@ -49,11 +51,12 @@ fn content_policy(origin: &str) -> String {
     let socket = origin.replacen("http", "ws", 1);
     [
         "default-src 'none'",
-        "script-src 'self' https://sdk.scdn.co",
+        // Le traitement du son, en WebAssembly dans un fil audio, sert aussi aux fichiers de l'ordinateur.
+        "script-src 'self' 'wasm-unsafe-eval' blob: https://sdk.scdn.co",
         "frame-src https://sdk.scdn.co",
         "style-src 'unsafe-inline'",
         "img-src https: data:",
-        "media-src https: blob:",
+        "media-src 'self' https: blob:",
         &format!("connect-src {socket} https://*.spotify.com wss://*.spotify.com https://*.scdn.co"),
         "base-uri 'none'",
         "form-action 'none'",
@@ -68,15 +71,17 @@ pub async fn serve(
     key: String,
     auth: Arc<Auth>,
     jam_auth: Arc<Auth>,
+    files: Arc<Files>,
     inputs: mpsc::UnboundedSender<Input>,
 ) {
     let policy = HeaderValue::from_str(&content_policy(&origin)).expect("politique écrite en ASCII");
-    let local = Arc::new(Local { auth, jam_auth, inputs, origin, key, policy });
+    let local = Arc::new(Local { auth, jam_auth, files, inputs, origin, key, policy });
     let script = || async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../page/player.js")) };
     let router = Router::new()
         .route("/player", get(|| async { Html(include_str!("../page/player.html")) }))
         .route("/player.js", get(script))
         .route("/player-socket", get(player_socket))
+        .route("/file", get(file))
         .route("/callback", get(callback))
         .route(JAM_LOGIN_PATH, get(jam_callback))
         .route(FOCUS_PATH, post(focus))
@@ -149,6 +154,27 @@ async fn finish_login(local: &Local, auth: &Auth, callback: Callback, done: Inpu
 #[derive(Deserialize)]
 struct Key {
     key: String,
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    key: String,
+    uri: String,
+}
+
+/// Un fichier de musique de cet ordinateur, morceau par morceau, pour la page du lecteur seulement.
+async fn file(State(local): State<Arc<Local>>, Query(wanted): Query<Wanted>, headers: HeaderMap) -> Response {
+    if wanted.key != local.key {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let range = headers.get(header::RANGE).and_then(|range| range.to_str().ok()).map(str::to_owned);
+    let files = Arc::clone(&local.files);
+    let read = tokio::task::spawn_blocking(move || files.read(&wanted.uri, range.as_deref())).await;
+    let Some(part) = read.ok().flatten().filter(|part| !part.bytes.is_empty()) else { return StatusCode::NOT_FOUND.into_response() };
+    let place = format!("bytes {}-{}/{}", part.from, part.from + part.bytes.len() as u64 - 1, part.size);
+    let headers =
+        [(header::CONTENT_TYPE, part.kind.to_owned()), (header::ACCEPT_RANGES, "bytes".to_owned()), (header::CONTENT_RANGE, place)];
+    (StatusCode::PARTIAL_CONTENT, headers, part.bytes).into_response()
 }
 
 async fn player_socket(

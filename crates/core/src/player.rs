@@ -116,6 +116,25 @@ impl Player {
         self.starting = self.starting && state.paused;
     }
 
+    /// Un fichier de cet ordinateur commence.
+    pub fn open_file(&mut self, track: Track, position: Duration) {
+        self.asked_uri = None;
+        self.saved = None;
+        self.duration = Duration::from_millis(track.duration_ms);
+        self.track = Some(track);
+        self.context = None;
+        self.paused = false;
+        self.jump(position);
+    }
+
+    /// Ce que la page dit du fichier qu'elle joue.
+    pub fn file_at(&mut self, paused: bool, position: f64, duration: f64) {
+        self.paused = paused;
+        self.duration = millis(duration);
+        self.jump(millis(position));
+        self.starting = self.starting && paused;
+    }
+
     /// Ce que joue un autre appareil, tel que Spotify vient de le décrire.
     pub fn follow(&mut self, playback: Playback) {
         self.asked_uri = None;
@@ -162,6 +181,24 @@ pub enum PageEvent {
         state: Option<SdkState>,
     },
     Unplayable,
+    /// Où en est le fichier de cet ordinateur que joue la page.
+    File {
+        uri: String,
+        paused: bool,
+        position: f64,
+        duration: f64,
+        ended: bool,
+    },
+    /// Ce fichier ne se lit pas.
+    FileFailed {
+        uri: String,
+    },
+    /// La lecture de Spotify a repris d'elle-même, depuis un autre appareil : le fichier s'est tu.
+    FileDropped,
+    /// Touche média pressée pendant un fichier.
+    Press {
+        key: MediaKey,
+    },
     SoundFailed {
         reason: String,
     },
@@ -174,6 +211,13 @@ pub enum PageEvent {
         step: u64,
         frames: Vec<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKey {
+    Next,
+    Previous,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -227,6 +271,15 @@ pub enum PageOrder {
         uri: String,
         video: String,
     },
+    /// Joue un fichier de cet ordinateur ; Spotify se met en pause.
+    File {
+        uri: String,
+        position: u64,
+        name: String,
+        artist: String,
+    },
+    /// Le fichier se tait et rend la place à Spotify.
+    FileStop,
     Reset,
 }
 

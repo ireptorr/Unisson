@@ -68,6 +68,20 @@ impl Plan {
         self.items.first().filter(|item| !item.sent)
     }
 
+    /// Spotify a déjà le suivant.
+    pub fn promised(&self) -> bool {
+        self.sent() > 0
+    }
+
+    pub fn find(&self, id: u64) -> Option<&Planned> {
+        self.items.iter().find(|item| item.id == id)
+    }
+
+    /// Titres encore à venir, sans ceux que l'utilisateur a choisis.
+    pub fn waiting(&self) -> usize {
+        self.items.iter().filter(|item| item.auto && !item.sent).count()
+    }
+
     /// Le confie à Spotify.
     pub fn send(&mut self) -> Option<Planned> {
         self.head()?;

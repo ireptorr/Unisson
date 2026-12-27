@@ -56,3 +56,28 @@ pub fn social(code: ErrorCode) -> &'static str {
         ErrorCode::Internal => "Le serveur a eu un problème. Réessaie dans un instant.",
     }
 }
+
+/// Le texte sans majuscules ni accents, pour chercher et trier : « reglages » trouve « Réglages ».
+pub fn plain(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for letter in text.chars().flat_map(char::to_lowercase) {
+        plain.push_str(match letter {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => "a",
+            'ç' => "c",
+            'è' | 'é' | 'ê' | 'ë' => "e",
+            'ì' | 'í' | 'î' | 'ï' => "i",
+            'ñ' => "n",
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => "o",
+            'ù' | 'ú' | 'û' | 'ü' => "u",
+            'ý' | 'ÿ' => "y",
+            'œ' => "oe",
+            'æ' => "ae",
+            '’' => "'",
+            other => {
+                plain.push(other);
+                continue;
+            }
+        });
+    }
+    plain
+}

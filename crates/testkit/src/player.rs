@@ -49,8 +49,36 @@ impl Playing {
     }
 }
 
+/// Un fichier de l'ordinateur, que joue la page elle-même.
+struct FilePlaying {
+    uri: String,
+    /// Change à chaque fichier lancé : une fin prévue pour le précédent ne compte plus.
+    turn: u64,
+    position: Duration,
+    at: Instant,
+    paused: bool,
+}
+
+impl FilePlaying {
+    /// Son adresse finit par sa durée, en secondes.
+    fn length(&self) -> Duration {
+        Duration::from_secs(self.uri.rsplit(':').next().unwrap().parse().unwrap())
+    }
+
+    fn position(&self) -> Duration {
+        let elapsed = if self.paused { Duration::ZERO } else { self.at.elapsed() };
+        (self.position + elapsed).min(self.length())
+    }
+
+    fn event(&self, ended: bool) -> Value {
+        json!({ "event": "file", "uri": self.uri, "paused": self.paused, "position": self.position().as_millis(),
+            "duration": self.length().as_millis(), "ended": ended })
+    }
+}
+
 #[derive(Default)]
 struct Shared {
+    file: Mutex<Option<FilePlaying>>,
     /// Derniers réglages du son reçus.
     tuning: Mutex<Value>,
     /// Voix du DJ demandées, dans l'ordre.
@@ -76,6 +104,33 @@ impl Shared {
             playing.event()
         };
         self.tell(event);
+    }
+
+    /// Vrai si un fichier joue : l'ordre était pour lui.
+    fn change_file(self: &Arc<Self>, change: impl FnOnce(&mut FilePlaying)) -> bool {
+        let mut file = self.file.lock().unwrap();
+        let Some(playing) = file.as_mut() else { return false };
+        playing.position = playing.position();
+        playing.at = Instant::now();
+        playing.turn += 1;
+        change(playing);
+        let (event, left, turn) = (playing.event(false), playing.length() - playing.position, playing.turn);
+        if !playing.paused {
+            let shared = Arc::clone(self);
+            tokio::spawn(async move {
+                tokio::time::sleep(left).await;
+                let mut file = shared.file.lock().unwrap();
+                if let Some(playing) = file.as_mut().filter(|playing| playing.turn == turn) {
+                    (playing.position, playing.paused) = (playing.length(), true);
+                    let event = playing.event(true);
+                    drop(file);
+                    shared.tell(event);
+                }
+            });
+        }
+        drop(file);
+        self.tell(event);
+        true
     }
 
     fn step(&self, by: isize) {
@@ -133,6 +188,9 @@ impl FakePlayer {
 
     /// Titre, position et pause de ce qui sort du lecteur.
     pub fn sound(&self) -> Option<(String, Duration, bool)> {
+        if let Some(file) = &*self.0.file.lock().unwrap() {
+            return Some((file.uri.clone(), file.position(), file.paused));
+        }
         let playing = self.0.playing.lock().unwrap();
         playing.as_ref().map(|playing| (playing.track()["uri"].as_str().unwrap().to_owned(), playing.position(), playing.paused))
     }
@@ -156,7 +214,7 @@ impl FakePlayer {
     }
 }
 
-async fn converse(shared: &Shared, origin: &str, address: &str) {
+async fn converse(shared: &Arc<Shared>, origin: &str, address: &str) {
     let mut request = address.into_client_request().unwrap();
     request.headers_mut().insert("origin", origin.parse().unwrap());
     let Ok((mut socket, _)) = tokio_tungstenite::connect_async(request).await else { return };
@@ -175,9 +233,31 @@ async fn converse(shared: &Shared, origin: &str, address: &str) {
                 match order["do"].as_str().unwrap() {
                     "start" => shared.tell(json!({ "event": "token" })),
                     "token" => shared.tell(json!({ "event": "ready", "device": "appareil" })),
-                    "pause" => shared.change(|playing| playing.paused = true),
-                    "resume" => shared.change(|playing| playing.paused = false),
-                    "seek" => shared.change(|playing| playing.position = Duration::from_millis(order["position"].as_u64().unwrap())),
+                    "pause" | "resume" => {
+                        let paused = order["do"] == "pause";
+                        if !shared.change_file(|file| file.paused = paused) {
+                            shared.change(|playing| playing.paused = paused);
+                        }
+                    }
+                    "seek" => {
+                        let position = Duration::from_millis(order["position"].as_u64().unwrap());
+                        if !shared.change_file(|file| file.position = position) {
+                            shared.change(|playing| playing.position = position);
+                        }
+                    }
+                    "file" => {
+                        // La vraie page met Spotify en pause sans le dire.
+                        if let Some(playing) = &mut *shared.playing.lock().unwrap() {
+                            playing.position = playing.position();
+                            playing.paused = true;
+                        }
+                        let position = Duration::from_millis(order["position"].as_u64().unwrap());
+                        let uri = order["uri"].as_str().unwrap().to_owned();
+                        let turn = shared.file.lock().unwrap().as_ref().map_or(0, |file| file.turn);
+                        *shared.file.lock().unwrap() = Some(FilePlaying { uri, turn, position, at: Instant::now(), paused: false });
+                        shared.change_file(|_| {});
+                    }
+                    "file_stop" => *shared.file.lock().unwrap() = None,
                     "next" => shared.step(1),
                     "previous" => shared.step(-1),
                     "volume" => {}

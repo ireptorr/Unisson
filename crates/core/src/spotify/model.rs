@@ -12,6 +12,10 @@ pub struct Named {
     pub name: String,
 }
 
+pub fn is_local(uri: &str) -> bool {
+    uri.starts_with("spotify:local:")
+}
+
 /// Un titre, ou un épisode : l'émission tient alors la place de l'artiste et de l'album.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
@@ -31,6 +35,11 @@ pub struct Track {
 impl Track {
     pub fn is_episode(&self) -> bool {
         self.uri.starts_with("spotify:episode:") || self.uri.starts_with("spotify:chapter:")
+    }
+
+    /// Un fichier d'un ordinateur : Spotify n'en connaît que le nom.
+    pub fn is_local(&self) -> bool {
+        is_local(&self.uri)
     }
 
     pub fn artist_names(&self) -> String {

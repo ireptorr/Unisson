@@ -10,6 +10,10 @@
   let tuning = null;
   let lead = 0;
 
+  // Un fichier de l'ordinateur en cours de lecture, à la place de Spotify.
+  let file = null;
+  let fileLead = 0;
+
   const send = (message) => socket?.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
   window.addEventListener('message', (event) => {
     if (event.data !== 'unisson-sound' || event.origin !== 'https://sdk.scdn.co') return;
@@ -21,6 +25,78 @@
     };
     if (tuning) sound.postMessage(['set', tuning]);
   });
+
+  // --- Un fichier de l'ordinateur ---
+  // Spotify met un instant à se taire. Passé ce délai, s'il rejoue, c'est qu'un autre appareil l'a demandé.
+  const HUSHING = 3000;
+  const player = document.createElement('audio');
+  const fileSound = window.unissonFileSound;
+  const session = navigator.mediaSession;
+  if (fileSound) {
+    fileSound.onmessage = ({ data }) => {
+      fileLead = data.lead ?? fileLead;
+      if (data.failed) send({ event: 'sound_failed', reason: data.failed });
+    };
+  }
+
+  function report(ended = false) {
+    if (!file) return;
+    const [at, length] = [player.currentTime * 1000, player.duration * 1000];
+    const position = Math.max(0, at - fileLead * 1000);
+    send({ event: 'file', uri: file.uri, paused: player.paused, position, duration: length || 0, ended });
+  }
+
+  function start() {
+    if (file) player.play().catch((error) => error.name === 'NotAllowedError' && report());
+  }
+
+  for (const name of ['playing', 'pause', 'seeked']) {
+    player.addEventListener(name, () => player.readyState > 0 && !player.ended && report());
+  }
+  player.addEventListener('loadedmetadata', () => {
+    if (!file) return;
+    fileSound?.postMessage(['track', { uri: file.uri, duration: player.duration }]);
+    if (file.position) player.currentTime = file.position / 1000;
+    start();
+  });
+  player.addEventListener('ended', () => report(true));
+  player.addEventListener('error', () => file && player.getAttribute('src') && send({ event: 'file_failed', uri: file.uri }));
+
+  const press = {
+    play: () => orders.resume(),
+    pause: () => orders.pause(),
+    nexttrack: () => send({ event: 'press', key: 'next' }),
+    previoustrack: () => send({ event: 'press', key: 'previous' }),
+  };
+
+  function show(name, artist) {
+    if (!session) return;
+    session.metadata = name ? new MediaMetadata({ title: name, artist }) : null;
+    for (const [action, react] of Object.entries(press)) session.setActionHandler(action, name ? react : null);
+  }
+
+  function drop() {
+    if (!file) return;
+    file = null;
+    fileLead = 0;
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+    show(null);
+  }
+
+  /// Vrai si cette nouvelle de Spotify doit rester ici : c'est le fichier qui s'entend.
+  function behind(state) {
+    if (!file) return false;
+    if (!state || state.paused) return true;
+    if (Date.now() - file.since < HUSHING) {
+      sdk.pause();
+      return true;
+    }
+    drop();
+    send({ event: 'file_dropped' });
+    return false;
+  }
 
   // --- La voix du DJ, par-dessus la musique qui baisse. ---
   const DUCKED = 0.25;
@@ -118,6 +194,7 @@
     sdk.addListener('ready', ({ device_id: device }) => send({ event: 'ready', device }));
     sdk.addListener('not_ready', () => send({ event: 'lost' }));
     sdk.addListener('player_state_changed', (state) => {
+      if (behind(state)) return;
       if (state) {
         current = state.track_window.current_track?.uri;
         if (voice && voice.uri !== current) hush();
@@ -153,23 +230,47 @@
       for (const give of waiting.splice(0)) give(token);
     },
     pause() {
+      if (file) {
+        fileSound?.postMessage(['freeze', true]);
+        return player.pause();
+      }
       sound?.postMessage(['freeze', true]);
-      sdk?.pause();
+      return sdk?.pause();
     },
     resume() {
+      if (file) {
+        fileSound?.postMessage(['freeze', false]);
+        return start();
+      }
       sound?.postMessage(['freeze', false]);
-      sdk?.resume();
+      return sdk?.resume();
     },
+    file({ uri, position, name, artist }) {
+      hush();
+      sdk?.pause();
+      file = { uri, position, since: Date.now() };
+      player.volume = volume;
+      player.src = `/file?key=${encodeURIComponent(key)}&uri=${encodeURIComponent(uri)}`;
+      show(name, artist);
+    },
+    file_stop: drop,
     sound({ tuning: next }) {
       tuning = next;
       sound?.postMessage(['set', next]);
+      // La qualité et la vitesse ne concernent que Spotify.
+      fileSound?.postMessage(['set', next]);
     },
     next: () => sdk?.nextTrack(),
     previous: () => sdk?.previousTrack(),
-    seek: ({ position }) => sdk?.seek(position),
+    seek({ position }) {
+      if (!file) return sdk?.seek(position);
+      player.currentTime = position / 1000;
+      return undefined;
+    },
     volume({ volume: next }) {
       volume = next;
       if (voice) voice.audio.volume = next;
+      player.volume = next;
       sdk?.setVolume(volume * shown);
     },
     say({ voices }) {

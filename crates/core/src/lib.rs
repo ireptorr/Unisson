@@ -13,6 +13,7 @@
 //! - [`concerts`] : les concerts, par les mêmes pages internes ;
 //! - [`blend`], [`dj`], [`canvas`] : les mélanges à plusieurs, le DJ parlant et la vidéo d'un titre ;
 //! - [`plan`] : la file de l'utilisateur ;
+//! - [`files`] : la musique rangée sur cet ordinateur ;
 //! - [`discord`] : le titre en cours sur le profil Discord ;
 //! - [`listens`] : ce qui a été écouté ici ;
 //! - [`update`] : les nouvelles versions de l'application ;
@@ -25,6 +26,7 @@ mod conductor;
 mod discord;
 mod discover;
 mod dj;
+mod files;
 mod jam;
 mod listens;
 mod local;
@@ -61,6 +63,8 @@ pub use crate::conductor::{Command, RadioSeed, SleepIn};
 use crate::conductor::{Conductor, Input, Parts};
 pub use crate::discover::{ArtistMore, Credit, Discover, OpenData, Section};
 pub use crate::dj::Dj;
+pub use crate::files::FILES;
+use crate::files::{COVER, Files};
 pub use crate::listens::Listen;
 use crate::listens::Listens;
 use crate::lyrics::Lyrics;
@@ -69,7 +73,9 @@ pub use crate::plan::Planned;
 pub use crate::player::{Player, Status as PlayerStatus};
 use crate::secrets::Secrets;
 use crate::settings::Settings;
-pub use crate::settings::{Accent, BANDS, Folder, Level, LibrarySort, LibraryView, Preferences, Quality, Sound, StartPage};
+pub use crate::settings::{
+    Accent, BANDS, Folder, Hidden, Level, LibrarySort, LibraryView, LocalFiles, Preferences, Quality, Sound, StartPage,
+};
 use crate::social::Link;
 pub use crate::social::Status as LinkStatus;
 use crate::spotify::Auth;
@@ -82,7 +88,7 @@ pub use crate::spotify_jam::{
     Step as SpotifyJamStep, chat_preview,
 };
 pub use crate::state::{Conversation, Devices, Duplicates, Notice, Session, Sleep, Social, State, Thread, from_shared, shareable};
-pub use crate::texts::Failure;
+pub use crate::texts::{Failure, plain};
 use crate::update::Updater;
 pub use crate::update::{AFTER_UPDATE, Update, Updates};
 pub use unisson_protocol as protocol;
@@ -183,6 +189,7 @@ pub struct Core {
     api: Arc<Api>,
     discover: Arc<Discover>,
     listens: Arc<Listens>,
+    files: Arc<Files>,
     profiles: mpsc::UnboundedSender<spotify_jam::ProfileAsk>,
     lyrics: Arc<Lyrics>,
     http: reqwest::Client,
@@ -223,7 +230,8 @@ impl Core {
             config.spotify_accounts.clone(),
             format!("{origin}/callback"),
         ));
-        let api = Arc::new(Api::new(http.clone(), Arc::clone(&auth), config.spotify_api.clone()));
+        let files = Arc::new(Files::load(&config.data));
+        let api = Arc::new(Api::new(http.clone(), Arc::clone(&auth), config.spotify_api.clone(), Arc::clone(&files)));
         let link = Link::start(http.clone(), Arc::clone(&auth), Arc::clone(&secrets), Arc::clone(&settings), inputs.clone());
         let key = random::secret();
         let jam_auth = Arc::new(spotify_jam::auth(http.clone(), Arc::clone(&secrets), config.spotify_accounts, &origin));
@@ -237,6 +245,7 @@ impl Core {
             api: Arc::clone(&api),
             discover: Arc::clone(&discover),
             listens: Arc::clone(&listens),
+            files: Arc::clone(&files),
             link,
             jams,
             settings,
@@ -247,7 +256,7 @@ impl Core {
         let state = conductor.watch();
         tokio::spawn(conductor.run(inbox));
         tokio::spawn(discord::run(config.discord, state.clone()));
-        tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, jam_auth, inputs.clone()));
+        tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, jam_auth, Arc::clone(&files), inputs.clone()));
         let updater = Updater::start(config.updates, Arc::clone(&wake));
         drop(inside);
         Ok(Self {
@@ -257,6 +266,7 @@ impl Core {
             api,
             discover,
             listens,
+            files,
             profiles,
             lyrics: Arc::new(Lyrics::new(http.clone(), config.lyrics_api)),
             spotify_api: config.spotify_api,
@@ -322,6 +332,11 @@ impl Core {
         self.listens.all()
     }
 
+    /// La musique rangée sur cet ordinateur, par artiste puis album.
+    pub fn local_files(&self) -> Arc<[model::Track]> {
+        self.files.all()
+    }
+
     /// Le profil d'un ami Spotify, lu avec la connexion des Jams.
     pub fn spotify_profile(&self, id: &str) -> Remote<SpotifyProfile> {
         let (reply, answer) = tokio::sync::oneshot::channel();
@@ -339,6 +354,13 @@ impl Core {
         const MAX_BYTES: u64 = 8 * 1024 * 1024;
         let broken = || Failure::new("image indisponible");
         let allowed = url.starts_with("https://") || url.starts_with(&self.spotify_api);
+        if url.starts_with(COVER) {
+            let (files, url) = (Arc::clone(&self.files), url.to_owned());
+            return self.background(async move {
+                let read = move || files.cover(&url).and_then(|bytes| decode(&bytes));
+                tokio::task::spawn_blocking(read).await.ok().flatten().ok_or_else(broken)
+            });
+        }
         let request = self.http.get(url);
         self.background(async move {
             if !allowed {

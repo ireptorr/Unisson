@@ -1,7 +1,9 @@
 // Branche le traitement du son d'Unisson, écrit en Rust (crates/sound), sur l'élément audio du lecteur de Spotify.
 // Ce script est posé dans le cadre du lecteur avant tout le reste. Il ne touche à rien tant qu'aucun réglage ne le demande.
 (() => {
-  if (window.unissonSound || location.host !== 'sdk.scdn.co') return;
+  // Notre propre page joue les fichiers de l'ordinateur : ils passent par le même traitement.
+  const ours = window === window.parent && location.pathname === '/player';
+  if (window.unissonSound || (!ours && location.host !== 'sdk.scdn.co')) return;
   window.unissonSound = true;
   const CODE = '{{SOUND}}';
   const MEMORY = 'unisson-volumes';
@@ -19,10 +21,11 @@
 
   const { port1: outside, port2 } = new MessageChannel();
   outside.onmessage = ({ data }) => orders[data[0]]?.(data[1]);
-  window.parent.postMessage('unisson-sound', location.ancestorOrigins?.[0] ?? '*', [port2]);
+  if (ours) window.unissonFileSound = port2;
+  else window.parent.postMessage('unisson-sound', location.ancestorOrigins?.[0] ?? '*', [port2]);
 
   // --- Qualité : la fonction existe dans le lecteur, il suffit de tenir l'objet qui la porte. ---
-  Object.defineProperty(Object.prototype, '_abrManager', {
+  if (!ours) Object.defineProperty(Object.prototype, '_abrManager', {
     configurable: true,
     set(value) {
       Object.defineProperty(this, '_abrManager', { configurable: true, enumerable: true, writable: true, value });
@@ -50,7 +53,7 @@
   }
 
   function remember() {
-    if (!playing?.startsWith('spotify:track:') || !(report.listened > 45) || !Number.isFinite(report.loudness)) return;
+    if (!/^spotify:(track|local):/.test(playing ?? '') || !(report.listened > 45) || !Number.isFinite(report.loudness)) return;
     volumes.delete(playing);
     volumes.set(playing, Math.round(report.loudness * 10) / 10);
     while (volumes.size > 5000) volumes.delete(volumes.keys().next().value);

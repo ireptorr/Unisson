@@ -211,6 +211,27 @@ impl Person {
     }
 }
 
+/// Un fichier WAV de silence, avec son artiste, son album et son titre.
+pub fn wav(artist: &str, album: &str, title: &str, seconds: u32) -> Vec<u8> {
+    let chunk = |name: &[u8], content: &[u8]| {
+        let mut bytes = name.to_vec();
+        bytes.extend(u32::try_from(content.len()).unwrap().to_le_bytes());
+        bytes.extend(content);
+        // Un morceau commence toujours à une place paire.
+        bytes.resize(bytes.len().next_multiple_of(2), 0);
+        bytes
+    };
+    let text = |name: &[u8], text: &str| chunk(name, format!("{text}\0").as_bytes());
+    let rate = 8000_u32;
+    let mut format = vec![1, 0, 1, 0];
+    format.extend(rate.to_le_bytes());
+    format.extend(rate.to_le_bytes());
+    format.extend([1, 0, 8, 0]);
+    let info = [b"INFO".to_vec(), text(b"IART", artist), text(b"IPRD", album), text(b"INAM", title)].concat();
+    let sound = vec![128; usize::try_from(rate * seconds).unwrap()];
+    chunk(b"RIFF", &[b"WAVE".to_vec(), chunk(b"fmt ", &format), chunk(b"LIST", &info), chunk(b"data", &sound)].concat())
+}
+
 #[track_caller]
 pub fn wait(core: &Core, what: &str, ready: impl Fn(&State) -> bool) -> Arc<State> {
     let end = Instant::now() + PATIENCE;

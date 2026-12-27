@@ -1,6 +1,7 @@
 //! Durées, dates et nombres, à la française.
 
 use std::time::Duration;
+pub use unisson_core::plain;
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
 
@@ -103,31 +104,6 @@ pub fn short_month(date: NaiveDate) -> &'static str {
 pub fn long_duration(value: Duration) -> String {
     let minutes = value.as_secs().div_ceil(60);
     if minutes < 60 { format!("{minutes} min") } else { format!("{} h {:02} min", minutes / 60, minutes % 60) }
-}
-
-/// Le texte sans majuscules ni accents, pour chercher et trier : « reglages » trouve « Réglages ».
-pub fn plain(text: &str) -> String {
-    let mut plain = String::with_capacity(text.len());
-    for letter in text.chars().flat_map(char::to_lowercase) {
-        plain.push_str(match letter {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => "a",
-            'ç' => "c",
-            'è' | 'é' | 'ê' | 'ë' => "e",
-            'ì' | 'í' | 'î' | 'ï' => "i",
-            'ñ' => "n",
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => "o",
-            'ù' | 'ú' | 'û' | 'ü' => "u",
-            'ý' | 'ÿ' => "y",
-            'œ' => "oe",
-            'æ' => "ae",
-            '’' => "'",
-            other => {
-                plain.push(other);
-                continue;
-            }
-        });
-    }
-    plain
 }
 
 pub fn today() -> NaiveDate {

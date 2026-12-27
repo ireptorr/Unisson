@@ -1,6 +1,6 @@
 //! L'état complet que l'interface dessine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -48,6 +48,12 @@ pub struct State {
     pub canvas: Option<Arc<Canvas>>,
     /// Augmente quand une source de suggestions s'ouvre ou se ferme.
     pub sources: u64,
+    /// Augmente quand la liste des fichiers locaux change.
+    pub files: u64,
+    /// Une lecture des dossiers est en cours.
+    pub scanning: bool,
+    /// Lecture aléatoire intelligente : les titres que Spotify a glissés dans la liste.
+    pub smart: Option<Arc<HashSet<String>>>,
     /// Augmente à chaque écoute gardée.
     pub listened: u64,
     /// Playlists, albums et artistes lancés, le dernier d'abord.

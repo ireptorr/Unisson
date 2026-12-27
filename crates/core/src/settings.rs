@@ -75,6 +75,8 @@ pub struct Preferences {
 
     /// Des titres du même genre prennent la suite quand la musique se termine.
     pub autoplay: bool,
+    /// Le bouton aléatoire propose aussi d'ajouter des suggestions.
+    pub smart_shuffle: bool,
     pub hide_explicit: bool,
     pub sound: Sound,
     /// Suggestions tirées des bases ouvertes MusicBrainz, ListenBrainz et Wikipédia.
@@ -84,6 +86,19 @@ pub struct Preferences {
 
     /// Montrer le titre en cours sur le profil Discord.
     pub discord: bool,
+    /// Ni historique, ni Discord, ni amis par code. S'éteint au prochain lancement, comme chez Spotify.
+    #[serde(skip)]
+    pub private: bool,
+
+    pub local: LocalFiles,
+    /// Titres et artistes à ne plus jouer.
+    pub hidden: Vec<Hidden>,
+    /// Prévenir quand un artiste suivi sort quelque chose.
+    pub announce_releases: bool,
+    /// Adresse d'un serveur mandataire, appliquée au lancement.
+    pub proxy: Option<String>,
+    /// Laisser la carte graphique dessiner. S'applique au lancement.
+    pub hardware: bool,
 
     pub searches: Vec<String>,
     /// Où chercher des concerts ; `None` suit la ville du compte Spotify.
@@ -117,16 +132,72 @@ impl Default for Preferences {
             canvas: true,
             dj_voice: true,
             autoplay: true,
+            smart_shuffle: true,
             hide_explicit: false,
             sound: Sound::default(),
             discover: true,
             keep_listens: true,
             discord: true,
+            private: false,
+            local: LocalFiles::default(),
+            hidden: Vec::new(),
+            announce_releases: true,
+            proxy: None,
+            hardware: true,
             searches: Vec::new(),
             concert_place: None,
             concert_radius: 100,
             codes: false,
         }
+    }
+}
+
+impl Preferences {
+    pub fn hides(&self, uri: &str) -> bool {
+        self.hidden.iter().any(|hidden| hidden.uri == uri)
+    }
+
+    /// Le cache s'il était montré, le remontre sinon.
+    pub fn toggle_hidden(&mut self, uri: &str, name: &str) {
+        if self.hides(uri) {
+            self.hidden.retain(|hidden| hidden.uri != uri);
+        } else {
+            self.hidden.push(Hidden { uri: uri.to_owned(), name: name.to_owned() });
+        }
+    }
+}
+
+/// Titre ou artiste que l'utilisateur ne veut plus entendre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hidden {
+    pub uri: String,
+    pub name: String,
+}
+
+/// Dossiers où chercher de la musique sur cet ordinateur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalFiles {
+    /// Rien n'est lu tant que l'utilisateur ne l'a pas demandé.
+    pub on: bool,
+    pub music: bool,
+    pub downloads: bool,
+    pub folders: Vec<PathBuf>,
+}
+
+impl Default for LocalFiles {
+    fn default() -> Self {
+        Self { on: false, music: true, downloads: true, folders: Vec::new() }
+    }
+}
+
+impl LocalFiles {
+    pub fn sources(&self) -> Vec<PathBuf> {
+        if !self.on {
+            return Vec::new();
+        }
+        let usual = [self.music.then(dirs::audio_dir), self.downloads.then(dirs::download_dir)];
+        usual.into_iter().flatten().flatten().chain(self.folders.iter().cloned()).collect()
     }
 }
 
