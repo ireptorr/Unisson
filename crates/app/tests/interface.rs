@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use testkit::{JAM_LINK, Person, Publisher, World, package, uri};
+use testkit::{BLEND_LINK, JAM_LINK, Person, Publisher, World, package, uri};
 use unisson_app::App;
 use unisson_core::model::Track;
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
@@ -810,7 +810,8 @@ fn montre_ce_que_spotify_dit_d_un_artiste() {
     window.click("Lecture en cours");
     window.see("Voir les paroles");
     window.capture("94-lecture");
-    let panel = window.harness.get_by_label("Voir les paroles").rect().center();
+    // Sous le titre du panneau : une vidéo peut repousser les paroles hors de l'écran.
+    let panel = window.harness.get_by_label("Fermer le panneau").rect().center() + vec2(-60.0, 200.0);
     window.harness.hover_at(panel);
     window.wheel(vec2(0.0, -3000.0));
     window.see("Tous les crédits");
@@ -821,6 +822,95 @@ fn montre_ce_que_spotify_dit_d_un_artiste() {
 }
 
 /// Quelques semaines d'écoute, pour que les statistiques aient de quoi montrer.
+/// Avec la connexion des Jams, que ces pages demandent.
+fn inside(world: &World, name: &str) -> Person {
+    let person = world.person(name);
+    person.core.send(Command::Prefer(Preferences::default()));
+    person.core.send(Command::AllowSpotifyJams(true));
+    person.core.send(Command::SpotifyJam(SpotifyJamAsk::Login));
+    world.approve_jams(&person);
+    person
+}
+
+#[test]
+fn cherche_un_concert() {
+    let world = World::new();
+    let mut window = Window::open(inside(&world, "lea").core);
+    window.see("Conçu pour toi");
+    window.click("Concerts");
+    window.see("Près de chez toi");
+    window.capture("100-concerts");
+    window.scroll(900.0);
+    window.capture("101-concerts-liste");
+    window.scroll(3000.0);
+    window.until("suite chargée", |window| window.harness.query_all_by_label_contains("Concert : ").count() > 4);
+    window.scroll(-9000.0);
+    window.click("Jazz");
+    window.until("filtré", |window| window.harness.query_all_by_label("Près de chez toi").next().is_none());
+    window.capture("102-concerts-genre");
+    window.click("Tous les genres");
+    window.click("Ville : Paris");
+    window.write("Ville", "Lyon");
+    window.see("Lyon, France");
+    window.capture("103-ville");
+    window.click("Lyon, France");
+    window.see("Ville : Lyon, France");
+    assert_eq!(window.state().session.preferences.concert_place.as_ref().unwrap().id, "2996944");
+
+    window.click("Concert : Lise Aubin, Le Trianon · Paris");
+    window.see("Billets sur Billets du port");
+    window.capture("104-concert");
+    window.scroll(600.0);
+    window.capture("105-concert-suite");
+
+    window.click("Artistes");
+    window.click("Lise Aubin");
+    window.see("En concert");
+    window.scroll(1000.0);
+    window.capture("106-artiste-concerts");
+}
+
+#[test]
+fn melange_ses_gouts_avec_un_ami() {
+    let world = World::new();
+    let mut window = Window::open(inside(&world, "lea").core);
+    window.see("Conçu pour toi");
+    window.click("Blend");
+    window.see("Oda + Léa");
+    window.write("Lien du Blend", BLEND_LINK);
+    window.click("Voir");
+    window.see("Rejoindre");
+    window.capture("110-blend");
+    window.click("Créer une invitation");
+    window.see("Copier le lien d'invitation");
+    window.click("Rejoindre");
+    window.see("Ce qui vous rapproche");
+    window.capture("111-blend-page");
+}
+
+#[test]
+fn laisse_le_dj_choisir_et_montre_la_video() {
+    let world = World::new();
+    let mut window = Window::open(inside(&world, "lea").core);
+    window.see("Conçu pour toi");
+    window.click("DJ");
+    window.see("Lancer le DJ");
+    window.capture("120-dj");
+    window.click("Lancer le DJ");
+    window.see("Laisser le DJ choisir autre chose");
+    window.until("premier titre", |window| window.state().player.is_current(&uri(5)));
+    window.click("Lecture en cours");
+    window.capture("121-dj-joue");
+    window.click("Titre suivant");
+    window.until("vidéo", |window| window.state().canvas.as_ref().is_some_and(|canvas| canvas.uri == uri(6) && !canvas.frames.is_empty()));
+    window.capture("122-canvas");
+    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    window.write("Aller à", "plein écran");
+    window.harness.key_press(Key::Enter);
+    window.see("Quitter le plein écran");
+    window.capture("123-canvas-plein-ecran");
+}
+
 fn write_listens(world: &World, name: &str) {
     let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
     let hour = 3_600_000;

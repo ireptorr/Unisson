@@ -154,12 +154,26 @@ fn millis(value: f64) -> Duration {
 #[allow(clippy::large_enum_variant)]
 pub enum PageEvent {
     Token,
-    Ready { device: String },
+    Ready {
+        device: String,
+    },
     Lost,
-    State { state: Option<SdkState> },
+    State {
+        state: Option<SdkState>,
+    },
     Unplayable,
-    SoundFailed { reason: String },
-    Failed { reason: Reason },
+    SoundFailed {
+        reason: String,
+    },
+    Failed {
+        reason: Reason,
+    },
+    /// Images d'une vidéo, en JPEG et en base64. Vide si ce système ne sait pas la lire.
+    Frames {
+        uri: String,
+        step: u64,
+        frames: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -185,15 +199,34 @@ impl Reason {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum PageOrder {
-    Start { volume: f32 },
-    Token { token: String },
+    Start {
+        volume: f32,
+    },
+    Token {
+        token: String,
+    },
     Pause,
     Resume,
     Next,
     Previous,
-    Seek { position: u64 },
-    Volume { volume: f32 },
-    Sound { tuning: Tuning },
+    Seek {
+        position: u64,
+    },
+    Volume {
+        volume: f32,
+    },
+    Sound {
+        tuning: Tuning,
+    },
+    /// Le DJ parle par-dessus le titre en cours.
+    Say {
+        voices: Vec<String>,
+    },
+    /// Découpe cette vidéo, en base64, en images que l'interface sait montrer.
+    Canvas {
+        uri: String,
+        video: String,
+    },
     Reset,
 }
 

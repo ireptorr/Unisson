@@ -112,8 +112,11 @@ impl Home {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             for (icon, text, route) in [
+                (icons::AUDIO_LINES, "DJ", Route::Dj),
+                (icons::BLEND, "Blend", Route::Blends),
                 (icons::FLAME, "Tes plus écoutés", Route::Tops),
                 (icons::BELL, "Nouveautés de tes artistes", Route::Releases),
+                (icons::TICKET, "Concerts", Route::Concerts),
                 (icons::TRENDING_UP, "Tendances", Route::Charts),
                 (icons::HISTORY, "Historique", Route::Recents),
                 (icons::CHART_COLUMN, "Tes statistiques", Route::Stats),
@@ -237,13 +240,18 @@ fn mixes(ui: &mut Ui, cx: &mut Cx, made: &mut Option<Remote<Vec<Section>>>) {
 
 /// Invite à ouvrir la connexion des Jams, qui donne aussi accès aux mixes.
 pub fn connect(ui: &mut Ui, cx: &mut Cx) {
+    connect_for(ui, cx, icons::WAND_SPARKLES, "Retrouve tes mixes et tes radios Spotify", "Ils passent par la connexion des Jams.");
+}
+
+/// La même invitation, pour autre chose que Spotify ne donne qu'à sa propre application.
+pub fn connect_for(ui: &mut Ui, cx: &mut Cx, icon: char, what: &str, why: &str) {
     let (id, rect) = ui.allocate_space(vec2(ui.available_width(), 84.0));
     ui.painter().rect_filled(rect, 14, mix(cx.look.panel, music(), 0.10));
-    widgets::paint_icon(ui, pos2(rect.left() + 42.0, rect.center().y), icons::WAND_SPARKLES, 26.0, music());
+    widgets::paint_icon(ui, pos2(rect.left() + 42.0, rect.center().y), icon, 26.0, music());
     let left = rect.left() + 78.0;
     let room = rect.width() - 78.0 - 150.0;
-    paint_line(ui, pos2(left, rect.center().y - 11.0), "Retrouve tes mixes et tes radios Spotify", title(16.0), TEXT, room);
-    paint_line(ui, pos2(left, rect.center().y + 13.0), "Ils passent par la connexion des Jams.", body(13.5), SOFT, room);
+    paint_line(ui, pos2(left, rect.center().y - 11.0), what, title(16.0), TEXT, room);
+    paint_line(ui, pos2(left, rect.center().y + 13.0), why, body(13.5), SOFT, room);
     let place = Rect::from_center_size(pos2(rect.right() - 76.0, rect.center().y), vec2(120.0, 36.0));
     let mut side = ui.new_child(
         eframe::egui::UiBuilder::new().id_salt(id).max_rect(place).layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center)),

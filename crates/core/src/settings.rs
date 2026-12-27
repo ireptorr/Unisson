@@ -5,6 +5,7 @@ use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::concerts::Place;
 use crate::spotify::model::Track;
 
 const FILE: &str = "settings.json";
@@ -67,6 +68,10 @@ pub struct Preferences {
     pub remaining_time: bool,
     /// Lancer un titre ouvre son panneau à droite.
     pub panel_on_play: bool,
+    /// Vidéo en boucle à la place de la pochette, quand l'artiste en a mis une.
+    pub canvas: bool,
+    /// Le DJ parle entre les titres.
+    pub dj_voice: bool,
 
     /// Des titres du même genre prennent la suite quand la musique se termine.
     pub autoplay: bool,
@@ -81,6 +86,10 @@ pub struct Preferences {
     pub discord: bool,
 
     pub searches: Vec<String>,
+    /// Où chercher des concerts ; `None` suit la ville du compte Spotify.
+    pub concert_place: Option<Place>,
+    /// En kilomètres.
+    pub concert_radius: u32,
     /// Amis et jams propres à Unisson, par codes, à travers son serveur. Sans eux, l'application ne le contacte pas.
     pub codes: bool,
 }
@@ -105,6 +114,8 @@ impl Default for Preferences {
             close_minimizes: false,
             remaining_time: false,
             panel_on_play: false,
+            canvas: true,
+            dj_voice: true,
             autoplay: true,
             hide_explicit: false,
             sound: Sound::default(),
@@ -112,6 +123,8 @@ impl Default for Preferences {
             keep_listens: true,
             discord: true,
             searches: Vec::new(),
+            concert_place: None,
+            concert_radius: 100,
             codes: false,
         }
     }

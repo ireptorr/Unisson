@@ -16,6 +16,10 @@ Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour �
 - **Playlists** : création, nom, description, image, choix de plusieurs titres, tri, filtre, copier-coller, glisser-déposer pour ranger ou copier, titres recommandés, avertissement avant d'ajouter un doublon.
 - **Podcasts et livres audio** : reprise là où l'écoute s'est arrêtée, épisodes gardés.
 - **Lecteur** : file qu'on réordonne, historique, radio d'un titre, lecture automatique quand la file se vide, lecture aléatoire, répétition, minuteur de veille, autres appareils du compte, plein écran, mini-lecteur au-dessus des autres fenêtres, boutons dans l'aperçu de la barre des tâches.
+- **Concerts** : ceux de ta ville ou d'une autre, par distance, date et genre, avec la fiche de chacun et ses billetteries. Les dates d'un artiste sont aussi sur sa page.
+- **DJ** : Spotify choisit la musique par thèmes et une voix les présente. Un bouton lui fait choisir autre chose, un réglage coupe la voix.
+- **Blend** : tes mélanges de goûts, ce qu'ils disent de vous, une invitation à créer ou à rejoindre.
+- **Canvas** : la courte vidéo en boucle de certains titres, à la place de la pochette.
 - **Son** : égaliseur à six bandes avec ses préréglages, fondu enchaîné jusqu'à 12 secondes, enchaînement sans blanc, même volume pour tous les titres, mono, qualité jusqu'à 256 kbit/s, vitesse des podcasts.
 - **Ton profil et tes statistiques** : titres et artistes les plus écoutés, temps d'écoute, heures et jours. Les statistiques sont calculées sur ton PC et y restent.
 - **Réglages** : accueil, son, lecture, affichage, notifications, vie privée, démarrage, avec une recherche. `Ctrl + K` mène à n'importe quelle page ou action.
@@ -25,7 +29,7 @@ Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour �
 - **Messages de Spotify** : lire et écrire à des gens qui n'ont que l'appli Spotify, leur envoyer un titre. Spotify ne laisse écrire qu'à ceux avec qui tu as déjà partagé un Jam, un Blend ou une playlist.
 - **Entre utilisateurs d'Unisson**, en option dans les réglages avancés : jams synchronisés, amis par code et messages privés, à travers un petit serveur fourni ici. Sans cette option, l'application ne le contacte pas.
 
-Les Jams, amis et messages de Spotify s'activent par un accord explicite. Ils passent par des adresses internes de Spotify, ce que ses règles interdisent : le compte peut être suspendu, et la fonction peut cesser de marcher à tout moment. Ils demandent une seconde connexion, au nom de l'application de Spotify. Cette même connexion sert aussi à lire, sans rien y changer, l'accueil, les mixes et les radios que Spotify compose pour toi. Le son reste celui du lecteur officiel. Les routes viennent de [Starless](https://github.com/baironvillar/Starless) (MIT). Le fonctionnement des messages a été compris grâce à [Myspoti](https://github.com/kota-zo/myspoti), dont aucun code n'est repris ici.
+Les Jams, amis et messages de Spotify s'activent par un accord explicite. Ils passent par des adresses internes de Spotify, ce que ses règles interdisent : le compte peut être suspendu, et la fonction peut cesser de marcher à tout moment. Ils demandent une seconde connexion, au nom de l'application de Spotify. Cette même connexion sert aussi à lire l'accueil, les mixes, les radios, les concerts, le DJ et les Canvas. Hors Jams et messages, elle n'écrit sur ton compte que lorsque tu cliques pour créer ou rejoindre un Blend. La ville des concerts reste sur ton PC. Le son reste celui du lecteur officiel. Les routes viennent de [Starless](https://github.com/baironvillar/Starless) (MIT). Le fonctionnement des messages a été compris grâce à [Myspoti](https://github.com/kota-zo/myspoti), dont aucun code n'est repris ici. Les concerts et le DJ suivent l'étude de [WaveeMusic](https://github.com/christosk92/WaveeMusic) (MIT, © Christos Karapasias), les Blends et les Canvas la documentation de [Melzo](https://github.com/cherifad/melzo), sans son code.
 
 ## Démarrer
 
@@ -144,6 +148,8 @@ Sous Linux, la vue du lecteur n'existe pas : le terminal affiche l'adresse à ou
 - Spotify ne montre pas aux autres applications ses recommandations, ses mixes ni le contenu des playlists qu'il compose lui-même (Découvertes de la semaine, Daily Mix…). Unisson les affiche une fois les Jams de Spotify activés. Sans eux, les suggestions viennent de bases ouvertes et de tes écoutes.
 - Seuls les titres ajoutés depuis Unisson se réordonnent dans la file. Spotify ne permet pas de toucher à la suite d'un album ou d'une playlist.
 - L'usage doit rester personnel : les règles de Spotify interdisent tout service commercial bâti sur son lecteur, et elles ne tranchent pas clairement le cas de l'écoute synchronisée.
+- Pas de clips musicaux : leur vidéo est protégée et ne se lit que dans l'application de Spotify. « Ça m'intéresse » sur un concert, qui écrirait sur ton compte, n'est pas proposé.
+- Le DJ n'est pas ouvert à tous les comptes ni dans tous les pays.
 - Pas de téléchargement ni de fichiers locaux, et pas de son sans perte ni de 320 kbit/s : Spotify ne les donne qu'à ses propres applications.
 - Les règles de Spotify pour les développeurs interdisent de superposer deux titres, donc le fondu enchaîné. Il est éteint d'origine.
 - Le choix de la qualité passe par une fonction interne du lecteur officiel : s'il change, la qualité redevient automatique.

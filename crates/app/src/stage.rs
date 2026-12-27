@@ -2,6 +2,7 @@
 
 use eframe::egui::{Color32, Direction, Id, Rect, Sense, Shape, Ui, UiBuilder, pos2, vec2};
 
+use crate::canvas::Canvas;
 use crate::cx::{Ask, Cx, Mode};
 use crate::icons;
 use crate::pages::Lyrics;
@@ -22,6 +23,7 @@ pub struct Stage {
     progress: Progress,
     volume: Volume,
     tint: Tint,
+    canvas: Canvas,
     lyrics: Lyrics,
     with_lyrics: bool,
 }
@@ -49,10 +51,19 @@ impl Stage {
         let side = (area.height() - CONTROLS - 190.0).min(area.width() * 0.4).max(160.0);
         let x = if self.with_lyrics { area.left() + area.width() * 0.27 } else { area.center().x };
         let top = area.top() + (area.height() - CONTROLS - side - 90.0) / 2.0;
-        let art = Rect::from_min_size(pos2(x - side / 2.0, top.max(40.0)), vec2(side, side));
+        let moving = self.canvas.ready(cx);
+        let mut art = Rect::from_min_size(pos2(x - side / 2.0, top.max(40.0)), vec2(side, side));
+        if moving {
+            // Une vidéo est en hauteur : elle prend la place qu'il y a au-dessus.
+            let height = side + top.max(40.0) - 40.0;
+            art = Rect::from_min_size(pos2(x - height * 9.0 / 32.0, 40.0), vec2(height * 9.0 / 16.0, height));
+        }
         let shadow = eframe::egui::Shadow { offset: [0, 18], blur: 60, spread: 0, color: Color32::from_black_alpha(110) };
         ui.painter().add(shadow.as_shape(art, 20));
         widgets::cover(ui, cx, art, image.as_deref(), Size::Large, 20.0);
+        if moving {
+            self.canvas.paint(ui, cx, art, 20.0);
+        }
         let (name, artists) = names(cx);
         let center = |y: f32, text: &str, font, color| {
             let galley = widgets::line(ui, text, font, color, side * 1.2);

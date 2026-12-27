@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -205,7 +206,12 @@ struct Shared {
     chats: Chats,
     /// Comptes qui ont retiré leur accès à l'application.
     revoked: Mutex<HashSet<String>>,
+    /// L'invitation au Blend de Tom a été acceptée.
+    blended: AtomicBool,
 }
+
+/// Invitation de Tom à mélanger ses goûts avec les siens.
+pub const BLEND_LINK: &str = "https://open.spotify.com/blend/taste-match/invitationdetom?si=x";
 
 /// Lien d'invitation de ce Jam.
 pub const JAM_LINK: &str = "https://open.spotify.com/socialsession/JamDeTest1234?si=x";
@@ -233,6 +239,7 @@ impl Spotify {
             speakers: Mutex::default(),
             chats: Chats::default(),
             revoked: Mutex::default(),
+            blended: AtomicBool::default(),
         });
         let router = Router::new()
             .route("/api/token", post(token))
@@ -258,6 +265,12 @@ impl Spotify {
                 "/api/rest_v1/page/summary/{title}",
                 on_get(|Path(title): Path<String>| async move { Json(json!({ "extract": format!("{title} {ABOUT}") })) }),
             )
+            .route("/playlist/v2/user/{user}/rootlist", on_get(rootlist))
+            .route("/blend-invitation/{*path}", axum::routing::any(blend))
+            .route("/lexicon-session-provider/context-resolve/v2/session", on_get(dj))
+            .route("/lexicon-session-provider/context-resolve/v2/session/{turn}", on_get(dj_set))
+            .route("/client-tts/v1/fulfill", post(speech))
+            .route("/canvas.mp4", on_get(|| async { "une vidéo" }))
             .route("/v1/{*path}", axum::routing::any(api))
             .with_state(Arc::clone(&shared));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -388,7 +401,20 @@ async fn pages(State(shared): State<Arc<Shared>>, body: Bytes) -> Json<Value> {
             "visuals": { "avatarImage": { "sources": sources(number + 5) } },
         })
     };
-    let uri = order["variables"]["uri"].as_str().unwrap_or_default();
+    let variables = &order["variables"];
+    let uri = variables["uri"].as_str().unwrap_or_default();
+    let place = |id: &str, name: &str| json!({ "geonameId": id, "name": name, "geoHash": format!("u0{id}") });
+    let concert = |number: usize| {
+        let (venue, city) =
+            [("Le Trianon", "Paris"), ("L'Aéronef", "Lille"), ("Le Bikini", "Toulouse"), ("La Belle Électrique", "Grenoble")][number % 4];
+        // Des dates toujours à venir, quel que soit le jour des tests.
+        let day = time::OffsetDateTime::now_utc().date() + time::Duration::days(3 + 2 * number as i64);
+        json!({ "__typename": "ConcertV2ResponseWrapper", "data": {
+            "uri": format!("spotify:concert:c{number}"), "title": ARTISTS[number % ARTISTS.len()], "festival": number == 5,
+            "startDateIsoString": format!("{day}T{}:30+01:00", 19 + number % 3), "location": { "name": venue, "city": city },
+            "artists": { "items": [{ "data": artist(number) }] },
+        } })
+    };
     Json(match order["operationName"].as_str().unwrap() {
         "homeSection" => {
             let playlist = |number: usize, name: &str, about: &str, image: usize| {
@@ -425,8 +451,170 @@ async fn pages(State(shared): State<Arc<Shared>>, body: Bytes) -> Json<Value> {
                 (0..9).map(|n| json!({ "track": { "uri": self::uri(n), "playcount": (9_120_044 / (n + 1)).to_string() } })).collect();
             json!({ "data": { "albumUnion": { "tracksV2": { "totalCount": 9, "items": tracks } } } })
         }
+        "userLocation" => json!({ "data": { "me": { "profile": { "location": place("2988507", "Paris") } } } }),
+        "concertConcepts" => {
+            let names = ["chanson", "rap", "électro", "rock", "jazz", "folk", "métal", "soul", "classique", "reggae", "punk", "blues"];
+            let items: Vec<Value> = names
+                .iter()
+                .enumerate()
+                .map(|(n, name)| json!({ "weight": 1.0 - n as f64 / 20.0, "data": { "uri": format!("spotify:concept:g{n}"), "name": name } }))
+                .collect();
+            json!({ "data": { "concertConcepts": { "items": items } } })
+        }
+        "searchConcertLocations" => json!({ "data": { "concertLocations": { "items": [place("2996944", "Lyon, France")] } } }),
+        "concertLocationDetails" => json!({ "data": { "concertLocations": { "items": [place("2996944", "Lyon, France")] } } }),
+        "concertCount" => json!({ "data": { "concerts": { "concerts": { "totalCount": 28 } } } }),
+        "concertFeed" => {
+            let section =
+                |numbers: std::ops::Range<usize>| json!([{ "key": "jour", "concerts": numbers.map(concert).collect::<Vec<_>>() }]);
+            let sections = if !variables["conceptUris"].is_null() {
+                json!([{ "__typename": "AllEvents", "paginationKey": null, "sections": section(2..5) }])
+            } else if variables["paginationKey"] == "suite" {
+                json!([{ "__typename": "AllEvents", "paginationKey": null, "sections": section(14..28) }])
+            } else {
+                json!([
+                    { "__typename": "ConcertCarousel", "key": "concerts-near-you", "concerts": (0..9).map(concert).collect::<Vec<_>>() },
+                    { "__typename": "ConcertCarousel", "key": "recommended-events", "concerts": (3..12).map(concert).collect::<Vec<_>>() },
+                    { "__typename": "AllEvents", "paginationKey": "suite", "sections": section(0..14) },
+                ])
+            };
+            json!({ "data": { "liveEventsFeed": { "sections": sections } } })
+        }
+        "ArtistConcerts" => json!({ "data": { "concerts": { "concerts": { "items": (0..7).map(concert).collect::<Vec<_>>() } } } }),
+        "concert" => {
+            let number = uri.trim_start_matches("spotify:concert:c").parse().unwrap();
+            let mut data = concert(number)["data"].take();
+            data["location"]["country"] = json!("France");
+            data["location"]["coordinates"] = json!({ "latitude": 48.883, "longitude": 2.343 });
+            data["artists"]["items"] = json!([{ "data": artist(number) }, { "data": artist(number + 1) }]);
+            data["concepts"] = json!({ "items": [{ "data": { "name": "chanson" } }, { "data": { "name": "folk" } }] });
+            data["offers"] = json!({ "items": [
+                { "url": "https://billets.exemple.fr/1", "providerName": "Billets du port", "minPrice": 28, "maxPrice": 42, "currency": "EUR" },
+                { "url": "https://places.exemple.fr/1", "providerName": "Places en vue", "availability": "SOLD_OUT" },
+            ] });
+            data["relatedConcerts"] = json!({ "items": (6..12).map(concert).collect::<Vec<_>>() });
+            json!({ "data": { "concert": data } })
+        }
+        "canvas" => {
+            // Un titre sur deux a sa vidéo.
+            let track = variables["trackUri"].as_str().unwrap();
+            let canvas = track.ends_with(['0', '2', '4', '6', '8']).then(|| json!({ "url": format!("{}/canvas.mp4", catalog.0) }));
+            json!({ "data": { "trackUnion": { "canvas": canvas } } })
+        }
         _ => json!({ "errors": [{ "message": "PersistedQueryNotFound" }] }),
     })
+}
+
+/// Une image de vidéo, en hauteur comme sur un téléphone.
+pub fn frame(number: u32) -> String {
+    let picture = image::RgbImage::from_fn(180, 320, |x, y| {
+        let wave = (x + y * 2 + number * 30) % 90;
+        image::Rgb([40 + wave, 60 + y / 4, 120 + x / 3].map(|part| u8::try_from(part.min(255)).unwrap()))
+    });
+    let mut jpeg = Cursor::new(Vec::new());
+    picture.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg.into_inner())
+}
+
+const BLENDED: usize = 60;
+
+/// Toutes les playlists du compte, dont ses Blends.
+async fn rootlist(State(shared): State<Arc<Shared>>, Path(_): Path<String>) -> Json<Value> {
+    let blend = |number: usize, name: &str| {
+        let picture = json!([{ "targetName": "large", "url": format!("{}/image/{}", shared.catalog.0, number % 24) }]);
+        (
+            format!("spotify:playlist:{}", id('p', number)),
+            json!({ "attributes": { "name": name, "format": "blend", "pictureSize": picture } }),
+        )
+    };
+    let mut lists = vec![
+        (format!("spotify:playlist:{}", id('p', 0)), json!({ "attributes": { "name": PLAYLISTS[0] } })),
+        blend(BLENDED + 1, "Oda + Léa"),
+    ];
+    if shared.blended.load(Ordering::Relaxed) {
+        lists.insert(0, blend(BLENDED, "Tom + Léa"));
+    }
+    let (items, about): (Vec<Value>, Vec<Value>) = lists.into_iter().map(|(uri, about)| (json!({ "uri": uri }), about)).unzip();
+    Json(json!({ "contents": { "items": items, "metaItems": about } }))
+}
+
+async fn blend(State(shared): State<Arc<Shared>>, method: Method, Path(path): Path<String>, headers: HeaderMap) -> Response {
+    let name = headers["authorization"].to_str().unwrap().trim_start_matches("Bearer token-").to_owned();
+    shared.calls.lock().unwrap().push(format!("{name} {method} blend/{path}"));
+    let person =
+        |name: &str, number: usize| json!({ "name": name, "username": name, "image_url": format!("{}/image/{number}", shared.catalog.0) });
+    let playlist = format!("spotify:playlist:{}", id('p', BLENDED));
+    let known = |path: &str, call: &str| path.strip_prefix(call).is_some_and(|id| id.starts_with('p'));
+    match (method, path.as_str()) {
+        (Method::POST, "v1/generate") => {
+            (StatusCode::CREATED, Json(json!({ "invite": "https://open.spotify.com/blend/taste-match/invitationdelea?si=y" })))
+                .into_response()
+        }
+        (Method::GET, "v3/view-invitation/invitationdetom") => {
+            let joined = shared.blended.load(Ordering::Relaxed);
+            Json(json!({
+                "page_type": if joined { "ALREADY_JOINED" } else { "READY_TO_JOIN_EMPTY_BLEND" }, "recipient": person("Tom", 7), "members": [],
+                "title": "Tom t'invite dans un Blend", "subtitle": "Une playlist qui mélange vos goûts, mise à jour chaque jour.",
+                "playlist_uri": joined.then_some(&playlist),
+            }))
+            .into_response()
+        }
+        (Method::PUT, "v2/join/invitationdetom") => {
+            shared.blended.store(true, Ordering::Relaxed);
+            Json(json!({ "playlist_uri": playlist })).into_response()
+        }
+        (Method::GET, path) if known(path, "v3/get-invitation/") => Json(json!({
+            "title": "Tom + Léa", "invitation_link": "https://open.spotify.com/blend/taste-match/invitationdeplus?si=z",
+            "members": [person("Tom", 7), person("Léa", 3)],
+        }))
+        .into_response(),
+        (Method::GET, path) if known(path, "v3/data-stories/") => Json(json!({ "intro_story": {}, "stories": [
+            { "story_type": "taste-match", "title": "87 %", "subtitle": "Vos goûts se ressemblent beaucoup.", "body": "", "image": "" },
+            { "story_type": "common-artist", "title": "Lise Aubin", "subtitle": "L'artiste qui vous rapproche le plus.", "body": "" },
+            { "story_type": "song", "title": "Nuit blanche", "subtitle": "Le titre que vous écoutez tous les deux.", "body": "" },
+        ] }))
+        .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Le DJ arrive : un bonjour, et l'adresse de ses premiers titres.
+async fn dj() -> Json<Value> {
+    Json(json!({
+        "metadata": { "narration.welcome.ssml": "<speak xml:lang=\"fr-FR\">Salut Léa, content de te revoir.</speak>" },
+        "pages": [{ "tracks": [], "next_page_url": "hm://lexicon-session-provider/context-resolve/v2/session/1?requestId=a" }],
+    }))
+}
+
+async fn dj_set(Path(turn): Path<usize>) -> Json<Value> {
+    let themes = ["Pour rouler la nuit", "Tes découvertes de l'été", "Doux et lointain"];
+    let theme = themes[(turn - 1) % themes.len()];
+    let tracks: Vec<Value> = (0..5)
+        .map(|place| {
+            let mut metadata = json!({ "station_title": "DJ", "station_subtitle": theme });
+            if place == 0 {
+                let say = |text: &str| json!(format!("<speak>{text} <entity type=\"artist\">{}</entity>.</speak>", ARTISTS[turn * 5 % 7]));
+                metadata["narration.intro.ssml"] = say("On continue avec");
+                metadata["narration.jump.ssml"] = say("D'accord, on change. Voici");
+            }
+            json!({ "uri": uri(turn * 5 + place), "metadata": metadata })
+        })
+        .collect();
+    let next = format!("hm://lexicon-session-provider/context-resolve/v2/session/{}?requestId=b", turn + 1);
+    Json(json!({ "tracks": tracks, "next_page_url": next }))
+}
+
+/// La voix : le texte arrive en protobuf, le son est ailleurs.
+async fn speech(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+    let text = String::from_utf8_lossy(&body);
+    let kind = if text.contains("Salut") {
+        "bonjour"
+    } else if text.contains("change") {
+        "autre"
+    } else {
+        "suite"
+    };
+    (StatusCode::SEE_OTHER, [(header::LOCATION, format!("{}/voix/{kind}.mp3", shared.catalog.0))]).into_response()
 }
 
 /// Radios et mixes : des titres sans rien d'autre que leur adresse.

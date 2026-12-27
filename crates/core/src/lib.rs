@@ -10,15 +10,21 @@
 //! - [`jam`] : ce que le lecteur doit faire pour rester avec les autres ;
 //! - [`spotify_jam`] : les Jams de Spotify, par ses adresses internes, seulement si l'utilisateur l'accepte ;
 //! - [`discover`] : suggestions, radios et présentations que l'API officielle ne donne pas ;
+//! - [`concerts`] : les concerts, par les mêmes pages internes ;
+//! - [`blend`], [`dj`], [`canvas`] : les mélanges à plusieurs, le DJ parlant et la vidéo d'un titre ;
 //! - [`plan`] : la file de l'utilisateur ;
 //! - [`discord`] : le titre en cours sur le profil Discord ;
 //! - [`listens`] : ce qui a été écouté ici ;
 //! - [`update`] : les nouvelles versions de l'application ;
 //! - [`local`] : le petit serveur local qui sert cette page et le retour de connexion.
 
+mod blend;
+mod canvas;
+mod concerts;
 mod conductor;
 mod discord;
 mod discover;
+mod dj;
 mod jam;
 mod listens;
 mod local;
@@ -48,9 +54,13 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
 
+pub use crate::blend::{Blend, BlendInvite, BlendPerson, BlendStep, BlendStory};
+pub use crate::canvas::Canvas;
+pub use crate::concerts::{Concert, ConcertFilter, ConcertGenre, ConcertGroup, ConcertPage, ConcertPlace, Concerts, Offer, Place};
 pub use crate::conductor::{Command, RadioSeed, SleepIn};
 use crate::conductor::{Conductor, Input, Parts};
 pub use crate::discover::{ArtistMore, Credit, Discover, OpenData, Section};
+pub use crate::dj::Dj;
 pub use crate::listens::Listen;
 use crate::listens::Listens;
 use crate::lyrics::Lyrics;

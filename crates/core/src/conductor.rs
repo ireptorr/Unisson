@@ -9,8 +9,13 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use unisson_protocol::{ClientMessage, JamAction, JamState, MessageBody, ServerMessage};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
 use crate::Wake;
+use crate::canvas::{Canvas, is_picture};
 use crate::discover::Discover;
+use crate::dj::{self, Dj};
 use crate::jam::{CHECK, Follower, Order, Outside};
 use crate::listens::{Listen, Listens};
 use crate::plan::{Plan, Planned};
@@ -125,6 +130,10 @@ pub enum Command {
     ClearQueue,
     /// Lance des titres qui ressemblent à celui-ci.
     Radio(RadioSeed),
+    /// Lance le DJ de Spotify, ou lui fait choisir autre chose s'il joue déjà.
+    Dj,
+    /// Cherche la vidéo de ce titre, que l'interface va montrer.
+    Canvas(String),
     ForgetListens,
     Toggle,
     Next,
@@ -277,6 +286,21 @@ pub enum Input {
         seed: RadioSeed,
         tracks: Vec<Track>,
     },
+    /// Des titres choisis par le DJ : pour maintenant, ou pour après ce titre.
+    Dj {
+        set: Option<dj::Set>,
+        after: Option<(String, bool)>,
+    },
+    /// Le DJ a la parole, si ce titre joue encore.
+    Say {
+        uri: String,
+        voices: Vec<String>,
+    },
+    /// Fichier de la vidéo de ce titre.
+    Canvas {
+        uri: String,
+        file: Option<Vec<u8>>,
+    },
     /// Titres d'une playlist ou d'un album, pour la file.
     ForQueue {
         tracks: Vec<Track>,
@@ -331,6 +355,8 @@ pub struct Conductor {
     ending: bool,
     /// Titre pour lequel la suite automatique a déjà été demandée.
     followed: Option<String>,
+    /// Ce que le DJ a choisi, le plus récent en dernier. Vide quand ce n'est pas lui qui choisit.
+    sets: Vec<dj::Set>,
     listening: Option<Listening>,
     /// Où reprendre au premier appui sur Lecture.
     resume: Option<Last>,
@@ -427,6 +453,7 @@ impl Conductor {
             plan: Plan::default(),
             ending: false,
             followed: None,
+            sets: Vec::new(),
             listening: None,
             resume: None,
             skip_first: false,
@@ -667,6 +694,9 @@ impl Conductor {
         self.resume = None;
         self.change_settings(|values| values.last = None);
         self.state.station = None;
+        self.state.dj = None;
+        self.sets.clear();
+        self.state.canvas = None;
         self.device = None;
         self.waiting_play = None;
         self.announced = None;
@@ -768,6 +798,13 @@ impl Conductor {
                 self.order(PageOrder::Next);
             }
             Input::Radio { seed, tracks } => self.start_radio(seed, tracks),
+            Input::Dj { set, after } => self.dj_found(set, after),
+            Input::Say { uri, voices } => {
+                if self.state.player.is_current(&uri) && self.state.dj.is_some() {
+                    self.order(PageOrder::Say { voices });
+                }
+            }
+            Input::Canvas { uri, file } => self.canvas_found(uri, file),
             Input::ForQueue { tracks, first } => {
                 if first {
                     self.play_next(tracks.into())
@@ -844,7 +881,7 @@ impl Conductor {
         let wanted = self.ending
             && self.here()
             && self.plan.is_empty()
-            && self.state.session.preferences.autoplay
+            && (self.state.session.preferences.autoplay || !self.sets.is_empty())
             && self.state.player.repeat == RepeatMode::Off
             && !track.is_episode();
         wanted.then_some(track)
@@ -858,6 +895,9 @@ impl Conductor {
     fn find_following(&mut self, now: bool) {
         let Some(track) = self.to_follow().cloned() else { return };
         self.followed = Some(track.uri.clone());
+        if !self.sets.is_empty() {
+            return self.ask_dj(Some((track.uri, now)));
+        }
         let discover = Arc::clone(&self.discover);
         self.spawn(async move {
             // Sans suite, la musique s'arrête : ce n'est pas une erreur à annoncer.
@@ -890,6 +930,120 @@ impl Conductor {
         self.play_all(&list, None);
         if self.state.social.jam.is_none() {
             self.state.station = Some(seed.name);
+        }
+    }
+
+    // --- DJ ----------------------------------------------------------------------
+
+    fn start_dj(&mut self) {
+        if !self.here() {
+            return self.notify("Le DJ ne joue que sur cet ordinateur, et hors d'un Jam.");
+        }
+        if self.state.dj.as_ref().is_some_and(|dj| dj.looking) {
+            return;
+        }
+        self.state.dj.get_or_insert_default().looking = true;
+        self.ask_dj(None);
+    }
+
+    fn ask_dj(&self, after: Option<(String, bool)>) {
+        let discover = Arc::clone(&self.discover);
+        let path = self.sets.last().and_then(|set| set.next.clone());
+        self.spawn(async move {
+            let set = match path {
+                Some(path) => discover.dj_next(&path).await,
+                None => discover.dj().await,
+            };
+            Ok(Some(Input::Dj { set: set.inspect_err(|error| tracing::warn!(%error, "DJ muet")).ok(), after }))
+        });
+    }
+
+    fn dj_found(&mut self, set: Option<dj::Set>, after: Option<(String, bool)>) {
+        // Autre chose a été lancé entre-temps.
+        if self.state.dj.is_none() || after.as_ref().is_some_and(|(uri, _)| self.to_follow().is_none_or(|track| track.uri != *uri)) {
+            return;
+        }
+        let tracks: Vec<Track> = set.iter().flat_map(|set| &set.tracks).filter(|track| self.allows(track)).cloned().collect();
+        let Some(mut set) = set.filter(|_| !tracks.is_empty()) else {
+            if self.sets.is_empty() {
+                self.state.dj = None;
+            } else if let Some(dj) = &mut self.state.dj {
+                dj.looking = false;
+            }
+            return self.notify("Le DJ de Spotify ne répond pas. Il n'est pas proposé à tous les comptes.");
+        };
+        set.tracks.clone_from(&tracks);
+        if let Some((_, now)) = after {
+            self.sets.push(set);
+            self.plan.automatic(tracks);
+            if now {
+                self.hand_over(true);
+            }
+            return;
+        }
+        set.intro.clone_from(&set.jump);
+        // Oublie aussi ce qu'il avait choisi avant.
+        self.play_all(&tracks, None);
+        self.state.dj = Some(Dj { theme: set.theme.clone(), words: dj::written(&set.intro), looking: false });
+        self.state.station = Some("DJ".to_owned());
+        self.sets.push(set);
+    }
+
+    /// Un titre commence : s'il ouvre un nouveau thème, le DJ le présente.
+    fn introduce(&mut self) {
+        let player = &self.state.player;
+        let Some(at) = self.sets.iter().position(|set| set.tracks.iter().any(|track| player.is_current(&track.uri))) else { return };
+        let set = &mut self.sets[at];
+        let opening = player.is_current(&set.tracks[0].uri);
+        let words = dj::written(&set.intro);
+        // Dit une seule fois, même si l'on revient au début.
+        let speech = if opening { std::mem::take(&mut set.intro) } else { Vec::new() };
+        let dj = self.state.dj.get_or_insert_default();
+        dj.theme.clone_from(&set.theme);
+        if !words.is_empty() {
+            dj.words = words;
+        }
+        self.sets.drain(..at);
+        if speech.is_empty() || !self.state.session.preferences.dj_voice {
+            return;
+        }
+        let Some(uri) = self.state.player.track.as_ref().map(|track| track.uri.clone()) else { return };
+        let discover = Arc::clone(&self.discover);
+        self.spawn(async move {
+            // Sans voix, la musique continue.
+            let voices = discover.dj_voices(&speech).await.inspect_err(|error| tracing::warn!(%error, "voix du DJ non reçue"));
+            Ok(voices.ok().map(|voices| Input::Say { uri, voices }))
+        });
+    }
+
+    // --- Vidéo du titre ------------------------------------------------------------
+
+    fn find_canvas(&mut self, uri: String) {
+        if self.state.canvas.as_ref().is_some_and(|canvas| canvas.uri == uri) {
+            return;
+        }
+        self.state.canvas = Some(Arc::new(Canvas { uri: uri.clone(), ..Canvas::default() }));
+        let discover = Arc::clone(&self.discover);
+        self.spawn(async move {
+            let file = discover.canvas(&uri).await.inspect_err(|error| tracing::warn!(%error, "vidéo du titre non lue"));
+            Ok(Some(Input::Canvas { uri, file: file.ok().flatten() }))
+        });
+    }
+
+    fn canvas_found(&mut self, uri: String, file: Option<Vec<u8>>) {
+        let Some(file) = file.filter(|_| self.state.canvas.as_ref().is_some_and(|canvas| canvas.uri == uri)) else { return };
+        if is_picture(&file) {
+            self.state.canvas = Some(Arc::new(Canvas { uri, frames: vec![file], step: Duration::ZERO }));
+        } else {
+            self.order(PageOrder::Canvas { uri, video: STANDARD.encode(file) });
+        }
+    }
+
+    fn canvas_cut(&mut self, uri: String, step: u64, frames: Vec<String>) {
+        if self.state.canvas.as_ref().is_some_and(|canvas| canvas.uri == uri) {
+            let frames: Vec<Vec<u8>> = frames.into_iter().filter_map(|frame| STANDARD.decode(frame).ok()).collect();
+            tracing::info!(count = frames.len(), "vidéo du titre prête");
+            self.state.canvas = Some(Arc::new(Canvas { uri, frames, step: Duration::from_millis(step) }));
         }
     }
 
@@ -1048,6 +1202,7 @@ impl Conductor {
                 self.device = None;
                 self.state.player.status = PlayerStatus::Failed(reason.text());
             }
+            PageEvent::Frames { uri, step, frames } => self.canvas_cut(uri, step, frames),
             PageEvent::State { state } => self.player_changed(state),
         }
     }
@@ -1098,6 +1253,7 @@ impl Conductor {
         if uri != before {
             let player = &self.state.player;
             self.plan.played(launched, |uri| player.is_current(uri));
+            self.introduce();
         }
         self.count_listening();
         if uri != before || pause_changed {
@@ -1236,6 +1392,8 @@ impl Conductor {
         self.resume = None;
         self.skip_first = false;
         self.state.station = None;
+        self.state.dj = None;
+        self.sets.clear();
         self.followed = None;
         self.plan.drop_automatic();
         if self.state.devices.remote.is_some() {
@@ -1579,6 +1737,8 @@ impl Conductor {
                     Ok(Some(Input::Radio { seed, tracks }))
                 });
             }
+            Command::Dj => self.start_dj(),
+            Command::Canvas(uri) => self.find_canvas(uri),
             Command::ForgetListens => match self.listens.clear() {
                 Ok(()) => {
                     self.state.listened += 1;

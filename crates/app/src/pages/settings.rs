@@ -282,6 +282,16 @@ fn playing(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
         now.panel_on_play,
         || cx.prefer(|preferences| preferences.panel_on_play = !now.panel_on_play),
     );
+    lines.switch(
+        ui,
+        "Canvas",
+        "La courte vidéo de certains titres remplace la pochette. Il faut la connexion des Jams.",
+        now.canvas,
+        || cx.prefer(|preferences| preferences.canvas = !now.canvas),
+    );
+    lines.switch(ui, "Voix du DJ", "Elle présente les titres qu'il choisit, par-dessus la musique.", now.dj_voice, || {
+        cx.prefer(|preferences| preferences.dj_voice = !now.dj_voice);
+    });
 }
 
 fn display(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {

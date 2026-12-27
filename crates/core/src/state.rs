@@ -6,6 +6,8 @@ use std::time::Instant;
 
 use unisson_protocol::{Friend, JamState, Message, Profile, Track as Shared};
 
+use crate::canvas::Canvas;
+use crate::dj::Dj;
 use crate::plan::Planned;
 use crate::player::Player;
 use crate::settings::Preferences;
@@ -40,6 +42,10 @@ pub struct State {
     pub plan: Arc<Vec<Planned>>,
     /// Nom de la radio en cours, qui n'a pas d'adresse chez Spotify.
     pub station: Option<String>,
+    /// Le DJ de Spotify, quand c'est lui qui choisit.
+    pub dj: Option<Dj>,
+    /// Vidéo du dernier titre pour lequel l'interface en a demandé une.
+    pub canvas: Option<Arc<Canvas>>,
     /// Augmente quand une source de suggestions s'ouvre ou se ferme.
     pub sources: u64,
     /// Augmente à chaque écoute gardée.

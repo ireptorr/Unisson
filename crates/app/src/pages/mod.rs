@@ -1,8 +1,11 @@
 //! Les pages du milieu, et l'historique qui permet d'y revenir telles qu'on les a laissées.
 
+mod blend;
 mod charts;
 mod chunks;
 mod collections;
+mod concerts;
+mod dj;
 mod genres;
 mod home;
 mod jam;
@@ -26,6 +29,7 @@ use unisson_core::StartPage;
 use unisson_core::model::Kind;
 
 pub use self::chunks::Chunks;
+pub use self::concerts::PlaceSearch;
 pub use self::home::liked_art;
 pub use self::lyrics::{Lyrics, wanted};
 pub use self::search::{Target, target};
@@ -63,6 +67,12 @@ pub enum Route {
     Book(String),
     Tops,
     Releases,
+    Concerts,
+    Concert(String),
+    /// Mélanges de goûts à plusieurs.
+    Blends,
+    Blend(String),
+    Dj,
     Lyrics,
     Jam,
     Settings,
@@ -87,6 +97,11 @@ enum View {
     Show(Box<shows::Show>),
     Tops(tops::Tops),
     Releases(releases::Releases),
+    Concerts(Box<concerts::Concerts>),
+    Concert(Box<concerts::Concert>),
+    Blends(Box<blend::Blends>),
+    Blend(Box<blend::Blend>),
+    Dj,
     Lyrics(Lyrics),
     Jam(jam::Jam),
     Settings(settings::Settings),
@@ -123,6 +138,11 @@ impl Page {
             Route::Book(id) => View::Show(Box::new(shows::Show::new(cx, id, true))),
             Route::Tops => View::Tops(tops::Tops::new(cx)),
             Route::Releases => View::Releases(releases::Releases::new(cx)),
+            Route::Concerts => View::Concerts(Box::new(concerts::Concerts::new(cx))),
+            Route::Concert(id) => View::Concert(Box::new(concerts::Concert::new(cx, id))),
+            Route::Blends => View::Blends(Box::new(blend::Blends::new(cx))),
+            Route::Blend(id) => View::Blend(Box::new(blend::Blend::new(cx, id))),
+            Route::Dj => View::Dj,
             Route::Lyrics => View::Lyrics(Lyrics::default()),
             Route::Jam => View::Jam(jam::Jam::default()),
             Route::Settings => View::Settings(settings::Settings::new(cx)),
@@ -166,6 +186,11 @@ impl Page {
                 View::Show(view) => view.ui(ui, cx),
                 View::Tops(view) => view.ui(ui, cx),
                 View::Releases(view) => view.ui(ui, cx),
+                View::Concerts(view) => view.ui(ui, cx),
+                View::Concert(view) => view.ui(ui, cx),
+                View::Blends(view) => view.ui(ui, cx),
+                View::Blend(view) => view.ui(ui, cx),
+                View::Dj => dj::ui(ui, cx),
                 View::Jam(view) => view.ui(ui, cx),
                 View::Settings(view) => view.ui(ui, cx),
                 View::Lyrics(_) => {}
