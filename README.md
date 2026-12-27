@@ -99,7 +99,7 @@ Les touches média du clavier marchent aussi, même fenêtre réduite.
 | `crates/app` | L'interface, dessinée par la carte graphique avec [egui](https://github.com/emilk/egui) et wgpu |
 | `crates/core` | Spotify, lecture, amis et jams, sans aucune interface |
 | `crates/sound` | Égaliseur, fondu, volume égal : le traitement du son, compilé en WebAssembly pour le fil audio du lecteur |
-| `crates/windows` | Les boutons de la barre des tâches et le lancement au démarrage. Seule caisse où `unsafe` est permis |
+| `crates/windows` | La barre de titre, les boutons de la barre des tâches et le lancement au démarrage. Seule caisse où `unsafe` est permis |
 | `crates/social` | Les règles du serveur d'amis : comptes, messages, jams |
 | `crates/server` | Ce serveur pour une machine ordinaire : axum et SQLite |
 | `crates/worker` | Le même pour Cloudflare Workers |

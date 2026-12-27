@@ -3,6 +3,7 @@
 use eframe::egui::{Color32, Direction, Id, Rect, Sense, Shape, Ui, UiBuilder, pos2, vec2};
 
 use crate::canvas::Canvas;
+use crate::caption::MINI_HANDLE;
 use crate::cx::{Ask, Cx, Mode};
 use crate::icons;
 use crate::pages::Lyrics;
@@ -11,7 +12,7 @@ use crate::theme::{GROUND, SOFT, TEXT, body, strong, title};
 use crate::transport::{self, Progress, Tint, Volume};
 use crate::widgets::{self, IconButton};
 
-/// Taille de la petite fenêtre, et la plus petite permise.
+/// Taille de la petite fenêtre, et la plus petite permise, sans la barre de titre.
 pub const MINI: [f32; 2] = [330.0, 430.0];
 pub const MINI_LEAST: [f32; 2] = [280.0, 130.0];
 
@@ -116,7 +117,10 @@ impl Stage {
 
     pub fn mini(&mut self, ui: &mut Ui, cx: &mut Cx) {
         self.background(ui, cx);
-        let area = ui.max_rect();
+        let mut area = ui.max_rect();
+        if cx.framed {
+            area.min.y += MINI_HANDLE;
+        }
         let id = Id::unique("mini");
         let image = cx.state.player.track.as_ref().and_then(|track| track.image.clone());
         let (name, artists) = names(cx);

@@ -9,8 +9,10 @@ use eframe::egui::{
 };
 use unisson_core::model::Kind;
 use unisson_core::{Command, Core, Duplicates, State};
+use unisson_windows::zones::Zones;
 
 use crate::bar::{self, Bar};
+use crate::caption;
 use crate::cx::{Ask, Cx, Dragged, Mode};
 use crate::dialogs::Dialog;
 use crate::format::count;
@@ -63,8 +65,10 @@ pub struct App {
     /// Colonne en train de changer de largeur.
     resized: Option<(Edge, f32)>,
     mode: Mode,
-    /// Taille à retrouver en quittant le mini-lecteur.
-    window: Option<Vec2>,
+    /// Taille à retrouver en quittant le mini-lecteur, et si la fenêtre était agrandie.
+    window: Option<(Vec2, bool)>,
+    /// Présent quand Unisson dessine lui-même sa barre de titre.
+    frame: Option<caption::Tell>,
     started: bool,
     /// L'application s'arrête pour de bon, même si la fermer la réduit d'habitude.
     leaving: bool,
@@ -115,6 +119,7 @@ impl App {
             resized: None,
             mode: Mode::Window,
             window: None,
+            frame: None,
             started: false,
             leaving: false,
             tray: None,
@@ -136,6 +141,13 @@ impl App {
             Some(tray) => tray.now(),
             None => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
         }
+    }
+
+    /// Dessine aussi la barre de titre. `tell` apprend, à chaque image, ce qui s'y trouve.
+    #[must_use]
+    pub fn framed(mut self, tell: impl Fn(Zones) + 'static) -> Self {
+        self.frame = Some(Box::new(tell));
+        self
     }
 
     pub fn core(&self) -> &Core {
@@ -183,17 +195,24 @@ impl App {
             Mode::Mini => {
                 send(ViewportCommand::WindowLevel(WindowLevel::Normal));
                 send(ViewportCommand::MinInnerSize(LEAST_WINDOW.into()));
-                send(ViewportCommand::InnerSize(self.window.take().unwrap_or(USUAL_WINDOW.into())));
+                let (size, maximized) = self.window.take().unwrap_or((USUAL_WINDOW.into(), false));
+                // Agrandie, la fenêtre avait la taille de l'écran : ce n'est pas celle qu'il faut lui rendre.
+                send(ViewportCommand::InnerSize(if maximized { USUAL_WINDOW.into() } else { size }));
+                if maximized {
+                    send(ViewportCommand::Maximized(true));
+                }
             }
         }
         match mode {
             Mode::Window => {}
             Mode::FullScreen => send(ViewportCommand::Fullscreen(true)),
             Mode::Mini => {
-                self.window = Some(ctx.content_rect().size());
+                let maximized = ctx.input(|input| input.viewport().maximized == Some(true));
+                self.window = Some((ctx.content_rect().size(), maximized));
+                let title = if self.frame.is_some() { caption::MINI_HANDLE } else { 0.0 };
                 send(ViewportCommand::Maximized(false));
-                send(ViewportCommand::MinInnerSize(stage::MINI_LEAST.into()));
-                send(ViewportCommand::InnerSize(stage::MINI.into()));
+                send(ViewportCommand::MinInnerSize(Vec2::from(stage::MINI_LEAST) + vec2(0.0, title)));
+                send(ViewportCommand::InnerSize(Vec2::from(stage::MINI) + vec2(0.0, title)));
                 send(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
             }
         }
@@ -248,6 +267,7 @@ impl App {
             hearts: &hearts,
             side: self.side,
             look: Look::new(ui.max_rect(), None),
+            framed: self.frame.is_some(),
             asks: Vec::new(),
         };
         let tone = self.tint.follow(ui, &mut cx, GROUND, 1.0);
@@ -296,6 +316,9 @@ impl App {
         };
         crate::toasts::show(&ctx, &mut cx, bar);
         dragged(&ctx);
+        if let Some(tell) = &self.frame {
+            caption::show(&ctx, self.mode, tell);
+        }
 
         let mut mode = None;
         let mut retry = false;
@@ -519,7 +542,7 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
         cx.asks.push(Ask::Forward);
     }
 
-    let mut x = area.right() - 36.0;
+    let mut x = area.right() - 36.0 - if cx.framed { caption::WIDTH } else { 0.0 };
     account(ui, cx, pos2(x, y), id.with("compte"));
     x -= 44.0;
     let people = cx.side == Some(Side::People);

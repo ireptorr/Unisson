@@ -55,6 +55,8 @@ pub struct Cx<'a> {
     /// Panneau de droite ouvert.
     pub side: Option<Side>,
     pub look: Look,
+    /// La fenêtre n'a pas de barre de titre à elle : Unisson dessine la sienne.
+    pub framed: bool,
     pub asks: Vec<Ask>,
 }
 

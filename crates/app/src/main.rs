@@ -93,6 +93,24 @@ fn graphics(hardware: bool) -> egui_wgpu::WgpuConfiguration {
     options
 }
 
+#[cfg(windows)]
+fn frame(creation: &eframe::CreationContext, app: App) -> App {
+    let [red, green, blue, _] = unisson_app::GROUND.to_array();
+    match unisson_windows::frame::Frame::install(creation, [red, green, blue]) {
+        Ok(frame) => app.framed(move |zones| frame.update(zones)),
+        Err(error) => {
+            tracing::warn!(%error, "la fenêtre garde la barre de titre de Windows");
+            creation.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+            app
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn frame(_creation: &eframe::CreationContext, app: App) -> App {
+    app
+}
+
 fn run() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     // Le cœur démarre avant la fenêtre : il la réveillera dès qu'elle existera.
@@ -130,7 +148,9 @@ fn run() -> anyhow::Result<()> {
             .with_app_id("unisson")
             .with_inner_size(USUAL_WINDOW)
             .with_min_inner_size(LEAST_WINDOW)
-            .with_icon(icon()),
+            .with_icon(icon())
+            // Sous Windows, Unisson dessine lui-même sa barre de titre.
+            .with_decorations(!cfg!(windows)),
         persistence_path: Some(data.join("fenetre.ron")),
         ..Default::default()
     };
@@ -146,7 +166,7 @@ fn run() -> anyhow::Result<()> {
             Err(error) => tracing::warn!(%error, "pas de boutons dans la barre des tâches"),
         }
         let icon = Tray::open(creation, core.remote_control());
-        let mut app = App::new(&creation.egui_ctx, core);
+        let mut app = frame(creation, App::new(&creation.egui_ctx, core));
         match icon {
             Ok((icon, hide)) => {
                 let _ = tray.set(icon);

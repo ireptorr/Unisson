@@ -4,11 +4,13 @@
 //! Avec `UNISSON_CAPTURES=dossier`, chaque étape est aussi enregistrée en image.
 #![allow(clippy::unwrap_used)]
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase, Vec2, vec2};
+use eframe::egui::{Context, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, TouchPhase, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use testkit::{BLEND_LINK, JAM_LINK, Person, Publisher, World, package, uri, wav};
@@ -17,6 +19,7 @@ use unisson_core::model::Track;
 use unisson_core::protocol::{ClientMessage, JamAction, MessageBody};
 use unisson_core::spotify_jam::wire;
 use unisson_core::{Command, Core, LinkStatus, LocalFiles, Preferences, SpotifyJamAsk, State};
+use unisson_windows::zones::{Hit, Zones};
 
 struct Window {
     harness: Harness<'static, App>,
@@ -25,13 +28,24 @@ struct Window {
 
 impl Window {
     fn open(core: Core) -> Self {
+        Self::build(|ctx| App::new(ctx, core))
+    }
+
+    fn build(app: impl FnOnce(&Context) -> App) -> Self {
         let captures = std::env::var_os("UNISSON_CAPTURES").map(PathBuf::from);
         let mut builder = Harness::builder().with_size(vec2(1280.0, 800.0)).with_step_dt(1.0 / 30.0);
         if captures.is_some() {
             builder = builder.wgpu();
         }
-        let harness = builder.build_eframe(|creation| App::new(&creation.egui_ctx, core));
+        let harness = builder.build_eframe(|creation| app(&creation.egui_ctx));
         Self { harness, captures }
+    }
+
+    /// Avec la barre de titre d'Unisson, comme sous Windows. Rend aussi ce que Windows en apprend.
+    fn framed(core: Core) -> (Self, Rc<RefCell<Zones>>) {
+        let zones = Rc::new(RefCell::new(Zones::default()));
+        let told = Rc::clone(&zones);
+        (Self::build(move |ctx| App::new(ctx, core).framed(move |zones| drop(told.replace(zones)))), zones)
     }
 
     fn state(&self) -> Arc<State> {
@@ -429,6 +443,61 @@ fn occupe_tout_l_ecran_ou_un_coin() {
     window.harness.key_press_modifiers(Modifiers::COMMAND, Key::Slash);
     window.see("Raccourcis clavier");
     window.capture("69-raccourcis");
+}
+
+#[test]
+fn porte_sa_propre_barre_de_titre() {
+    let world = World::new();
+    let lea = world.person("lea");
+    let titles = liked(&lea);
+    lea.core.send(Command::Play { tracks: titles.as_slice().into(), start: 6, context: None });
+    let (mut window, zones) = Window::framed(lea.core);
+    window.see("Pause");
+    let at = |window: &Window, label: &str| {
+        let center = window.harness.get_by_label(label).rect().center();
+        zones.borrow().hit((center.x as i32, center.y as i32), (1280, 800), 8)
+    };
+    for label in ["Accueil", "Rechercher", "Compte", "Réduire la fenêtre", "Fermer Unisson"] {
+        assert_eq!(at(&window, label), Hit::Inside, "{label}");
+    }
+    assert_eq!(at(&window, "Agrandir la fenêtre"), Hit::Maximize);
+    let empty = |zones: &Zones| zones.hit((200, 32), (1280, 800), 8);
+    assert_eq!(empty(&zones.borrow()), Hit::Handle);
+    window.capture("70-barre-de-titre");
+    let close = window.harness.get_by_label("Fermer Unisson").rect().center();
+    window.harness.hover_at(close);
+    window.settle();
+    window.capture("71-barre-de-titre-survol");
+
+    window.click("Compte");
+    window.see("Se déconnecter");
+    assert_eq!(empty(&zones.borrow()), Hit::Inside, "un clic à côté ferme le menu");
+    window.harness.key_press(Key::Escape);
+    window.settle();
+    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::Slash);
+    window.see("Raccourcis clavier");
+    window.settle();
+    assert_eq!(empty(&zones.borrow()), Hit::Handle, "une boîte n'empêche pas de déplacer la fenêtre");
+    window.capture("72-barre-de-titre-boite");
+    window.harness.key_press(Key::Escape);
+    window.settle();
+
+    window.harness.set_size(vec2(940.0, 600.0));
+    window.capture("73-barre-de-titre-etroite");
+    window.click("Mini-lecteur");
+    window.harness.set_size(vec2(330.0, 464.0));
+    window.see("Revenir à la grande fenêtre");
+    window.capture("74-barre-de-titre-mini");
+    assert!(zones.borrow().maximize.is_none());
+    assert_eq!(zones.borrow().hit((40, 16), (330, 464), 8), Hit::Handle);
+    window.harness.set_size(vec2(330.0, 164.0));
+    window.capture("75-barre-de-titre-mini-bas");
+    window.click("Revenir à la grande fenêtre");
+    window.harness.set_size(vec2(1280.0, 800.0));
+    window.click("Plein écran");
+    window.see("Quitter le plein écran");
+    window.settle();
+    assert_eq!(*zones.borrow(), Zones::default());
 }
 
 /// Mesure à lancer en version optimisée : `cargo test --release -p unisson -- --ignored --nocapture`.

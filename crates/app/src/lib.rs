@@ -7,6 +7,7 @@
 mod app;
 mod bar;
 mod canvas;
+mod caption;
 mod cards;
 mod cover;
 mod cx;
@@ -40,3 +41,4 @@ mod update;
 mod widgets;
 
 pub use crate::app::{App, LEAST_WINDOW, USUAL_WINDOW};
+pub use crate::theme::GROUND;
