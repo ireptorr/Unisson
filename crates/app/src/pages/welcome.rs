@@ -100,7 +100,7 @@ impl Welcome {
         const STEPS: [&str; 3] = [
             "Ouvre le tableau de bord Spotify et crée une application, avec «\u{a0}Web API\u{a0}» et «\u{a0}Web Playback SDK\u{a0}» cochés.",
             "Donne-lui l'adresse de retour indiquée sous le champ.",
-            "Copie son Client ID ici. Spotify limite chaque application à toi et cinq autres personnes\u{a0}: tu peux y déclarer tes amis.",
+            "Copie son Client ID ici. C'est à faire une seule fois, et chacun crée le sien\u{a0}: Spotify limite les demandes de chaque compte.",
         ];
         for (index, step) in STEPS.into_iter().enumerate() {
             ui.horizontal_top(|ui| {

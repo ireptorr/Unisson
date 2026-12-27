@@ -37,9 +37,10 @@ Les Jams, amis et messages de Spotify s'activent par un accord explicite. Ils pa
 Il faut Windows 10 ou 11 et un compte **Spotify Premium**.
 
 1. Télécharge la [dernière version](https://github.com/ireptorr/Unisson/releases/latest/download/Unisson-windows.zip), décompresse le dossier et lance `unisson.exe`.
-2. Connecte-toi avec Spotify.
+2. Suis les étapes à l'écran pour créer ta propre application dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), et colle son Client ID. C'est à faire une seule fois.
+3. Connecte-toi avec Spotify.
 
-C'est tout, si l'application a été [livrée déjà réglée](#livrer-une-version-déjà-réglée). Sinon, elle demande un Client ID au premier lancement.
+Chacun a son Client ID, car Spotify limite les demandes de chaque compte développeur : avec un seul pour tous, un blocage toucherait tout le monde.
 
 Le son demande Microsoft Edge WebView2, déjà présent sur Windows 11 et sur la plupart des Windows 10. Sinon, il s'installe [depuis le site de Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
 
@@ -47,7 +48,7 @@ Si quelque chose ne va pas, le journal du dernier lancement est dans `%LOCALAPPD
 
 ### Livrer une version déjà réglée
 
-Une seule personne du groupe le fait, une fois.
+Pour un groupe qui accepte de partager un même Client ID, et donc son quota. Les versions publiées ici n'en contiennent pas. Une seule personne le fait, une fois.
 
 1. Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), crée une application avec « Web API » et « Web Playback SDK » cochés, et l'adresse de retour `http://127.0.0.1:8974/callback`.
 2. Dans « User Management », ajoute l'adresse e-mail Spotify de chaque ami. Spotify limite une application en développement à **toi et cinq autres personnes**.
@@ -117,7 +118,7 @@ Dans un jam, le serveur fait foi : il garde le titre, la position et la file, et
 
 Change `version` dans [Cargo.toml](Cargo.toml) et pousse sur `main`. GitHub vérifie le code, fabrique la version Windows et la publie dans les [versions du dépôt](https://github.com/ireptorr/Unisson/releases). Chaque Unisson ouvert la trouve dans les trois heures, l'installe à côté et propose de redémarrer. Sans changement de numéro, rien n'est publié.
 
-Le Client ID n'est pas dans le code : GitHub le reprend dans la version précédente. Pour en changer, ajoute le secret `UNISSON_CLIENT_ID` dans les réglages du dépôt.
+Les versions publiées ne contiennent aucun Client ID. Celui que chacun a saisi reste dans ses réglages, d'une version à l'autre.
 
 ### Développer
 
@@ -147,7 +148,7 @@ Sous Linux, la vue du lecteur n'existe pas : le terminal affiche l'adresse à ou
 ## Limites connues
 
 - Spotify ne montre pas aux autres applications ses recommandations, ses mixes ni le contenu des playlists qu'il compose lui-même (Découvertes de la semaine, Daily Mix…). Unisson les affiche une fois les Jams de Spotify activés. Sans eux, les suggestions viennent de bases ouvertes et de tes écoutes.
-- Spotify limite le nombre de demandes d'une application en développement, tous utilisateurs réunis. Unisson garde donc ses réponses sur ton PC : un changement fait sur ton téléphone peut mettre une demi-heure à apparaître. Si la limite est atteinte, l'accueil dit jusqu'à quand, et rien n'est redemandé avant.
+- Spotify limite le nombre de demandes d'une application en développement, pour l'ensemble d'un compte développeur. Unisson garde donc ses réponses sur ton PC : un changement fait sur ton téléphone peut mettre une demi-heure à apparaître. Si la limite est atteinte, l'accueil dit jusqu'à quand, et rien n'est redemandé avant.
 - Seuls les titres ajoutés depuis Unisson se réordonnent dans la file. Spotify ne permet pas de toucher à la suite d'un album ou d'une playlist.
 - L'usage doit rester personnel : les règles de Spotify interdisent tout service commercial bâti sur son lecteur, et elles ne tranchent pas clairement le cas de l'écoute synchronisée.
 - Pas de clips musicaux : leur vidéo est protégée et ne se lit que dans l'application de Spotify.

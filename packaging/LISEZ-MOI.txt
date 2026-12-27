@@ -1,9 +1,8 @@
 UNISSON pour Windows 10 et 11 (version d'essai)
 
 1. Décompresse tout le dossier. WebView2Loader.dll doit rester à côté de unisson.exe, sinon il ne démarre pas.
-2. Lance unisson.exe et connecte-toi avec Spotify. Il faut un compte Spotify Premium.
-
-Il n'y a rien d'autre à régler.
+2. Lance unisson.exe et suis les étapes : tu crées ta propre application chez Spotify, une seule fois.
+3. Connecte-toi avec Spotify. Il faut un compte Spotify Premium.
 
 Les versions suivantes s'installent toutes seules. Garde le dossier là où tu peux écrire, par exemple sur le Bureau.
 

@@ -34,22 +34,8 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu,wasm32-unknown-unknown && rustup default stable
       - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gcc-mingw-w64-x86-64
       - uses: Swatinem/rust-cache@v2
-      # Le Client ID n'est pas dans le code. Chaque version publiée le contient : la suivante l'y reprend.
-      # Un secret UNISSON_CLIENT_ID, s'il existe, passe avant.
-      - name: Retrouver le Client ID
-        env:
-          CHOSEN: ${{ secrets.UNISSON_CLIENT_ID }}
-        run: |
-          id=$CHOSEN
-          if [ -z "$id" ]; then
-            curl -fsSL -o last.zip "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Unisson-windows.zip"
-            id=$(packaging/client-id.sh last.zip)
-          fi
-          echo "::add-mask::$id"
-          echo "UNISSON_CLIENT_ID=$id" >> "$GITHUB_ENV"
+      # Sans Client ID : chacun crée le sien au premier lancement, pour ne pas partager son quota.
       - run: packaging/windows.sh
-      - name: Vérifier que la version suivante pourra le reprendre
-        run: test "$(packaging/client-id.sh target/livraison/Unisson-windows.zip)" = "$UNISSON_CLIENT_ID"
       - uses: actions/upload-artifact@v4
         with:
           name: Unisson-windows

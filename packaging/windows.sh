@@ -1,14 +1,16 @@
 #!/bin/sh
-# Fabrique Unisson-windows.zip depuis Linux, prêt à l'emploi, et version.json qui le décrit
+# Fabrique Unisson-windows.zip depuis Linux, et version.json qui le décrit
 # aux applications déjà installées.
 #
-#   UNISSON_CLIENT_ID=… UNISSON_SERVER=https://… packaging/windows.sh [profil]
+#   UNISSON_SERVER=https://… packaging/windows.sh [profil]
+#
+# Avec UNISSON_CLIENT_ID en plus, tous ceux qui reçoivent ce zip partagent ce Client ID et son quota.
 #
 # Profil `release` pour livrer (par défaut), `essai` pour essayer vite un changement.
 # Il faut la cible x86_64-pc-windows-gnu de Rust, mingw-w64 et zip.
 set -eu
 cd "$(dirname "$0")/.."
-: "${UNISSON_CLIENT_ID:?}" "${UNISSON_SERVER:?}"
+: "${UNISSON_SERVER:?}"
 profile=${1:-release}
 target=x86_64-pc-windows-gnu
 built=${CARGO_TARGET_DIR:-target}
