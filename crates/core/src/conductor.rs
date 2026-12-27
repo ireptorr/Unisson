@@ -810,6 +810,7 @@ impl Conductor {
             }
             Input::PlayFailed { uri, error } => {
                 self.state.player.starting = false;
+                self.skip_first = false;
                 if let Some(uri) = uri {
                     self.follower.refuse(uri, std::time::Instant::now());
                 }
@@ -1212,10 +1213,7 @@ impl Conductor {
     fn next_from_idle(&mut self) {
         if let Some(track) = self.plan.take() {
             self.play_one(track);
-        } else if self.state.player.starting {
-            // Le son arrive : on passera au suivant dès qu'il sera là.
-            self.skip_first = true;
-        } else if self.play_resumed() {
+        } else if self.play_resumed() || self.state.player.starting {
             self.skip_first = true;
         }
     }
