@@ -804,7 +804,8 @@ fn montre_ce_que_spotify_dit_d_un_artiste() {
     window.click("Lecture en cours");
     window.see("Voir les paroles");
     window.capture("94-lecture");
-    let panel = window.harness.get_by_label("Voir les paroles").rect().center();
+    // Sous le titre du panneau : une vidéo peut repousser les paroles hors de l'écran.
+    let panel = window.harness.get_by_label("Fermer le panneau").rect().center() + vec2(-60.0, 200.0);
     window.harness.hover_at(panel);
     window.wheel(vec2(0.0, -3000.0));
     window.see("Tous les crédits");

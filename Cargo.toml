@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/protocol", "crates/sound", "crates/social", "crates/server", "crates/core", "crates/app", "crates/testkit", "crates/windows", "crates/worker"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 
