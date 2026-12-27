@@ -14,7 +14,7 @@ mod profile;
 mod recents;
 mod releases;
 mod search;
-mod settings;
+pub mod settings;
 mod shows;
 mod spotify_jam;
 mod stats;

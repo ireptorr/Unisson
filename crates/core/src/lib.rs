@@ -40,6 +40,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
@@ -55,7 +57,7 @@ pub use crate::plan::Planned;
 pub use crate::player::{Player, Status as PlayerStatus};
 use crate::secrets::Secrets;
 use crate::settings::Settings;
-pub use crate::settings::{Accent, Folder, LibrarySort, LibraryView, Preferences, StartPage};
+pub use crate::settings::{Accent, BANDS, Folder, Level, LibrarySort, LibraryView, Preferences, Quality, Sound, StartPage};
 use crate::social::Link;
 pub use crate::social::Status as LinkStatus;
 use crate::spotify::Auth;
@@ -351,6 +353,12 @@ impl Core {
     /// Page du lecteur officiel, à ouvrir dans une vue web invisible.
     pub fn player_page(&self) -> &str {
         &self.player_page
+    }
+
+    /// Script à poser dans le cadre du lecteur : le traitement du son, compilé depuis `crates/sound`.
+    pub fn sound_script() -> String {
+        let code = STANDARD.encode(include_bytes!(concat!(env!("OUT_DIR"), "/sound.wasm")));
+        include_str!("../page/sound.js").replace("{{SOUND}}", &code)
     }
 
     /// Clé que cette page doit présenter, tirée à chaque lancement.

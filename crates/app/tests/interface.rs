@@ -267,6 +267,11 @@ fn explore_le_catalogue() {
     window.see("Lire 28. Une voix au téléphone");
     window.click("Lire 30. Le studio sous la gare");
     window.until("épisode lancé", |window| window.state().player.track.as_ref().is_some_and(|track| track.is_episode()));
+    window.click("Vitesse de lecture : 1×");
+    window.click("1,5×");
+    window.until("plus vite", |window| window.state().player.podcast_speed == 1.5);
+    window.click("Avancer de 15 secondes : +15");
+    window.capture("33-podcast-lecture");
     window.choose_shelf("Livres audio");
     window.click("L'été des phares");
     window.see("Chapitres");
@@ -520,6 +525,61 @@ fn vit_avec_ses_amis() {
     window.click("Accueil");
     window.see("Écouté récemment");
     window.capture("28-petite-fenetre");
+}
+
+#[test]
+fn regle_le_son_comme_dans_spotify() {
+    let world = World::new();
+    let lea = world.stranger("lea");
+    world.log_in(&lea);
+    let mut window = Window::open(lea.core);
+    window.see("Compte");
+    window.click("Compte");
+    window.click("Réglages");
+    window.write("Chercher un réglage", "égaliseur");
+    window.click("Égaliseur");
+    window.until("égaliseur allumé", |window| window.state().session.preferences.sound.equalizer);
+    window.click("Préréglage de l'égaliseur : Neutre");
+    window.click("Rock");
+    window.until("préréglage", |window| window.state().session.preferences.sound.gains[0] == 4.5);
+    // Au clavier, puis à la souris.
+    window.harness.get_by_label("60 Hz").focus();
+    window.harness.step();
+    window.harness.key_press(Key::ArrowUp);
+    window.until("plus fort", |window| window.state().session.preferences.sound.gains[0] == 5.5);
+    let band = window.harness.get_by_label("15 kHz").rect();
+    window.harness.drag_at(band.center());
+    window.harness.step();
+    window.harness.hover_at(band.center_bottom());
+    window.harness.step();
+    window.harness.drop_at(band.center_bottom());
+    window.until("aigus coupés", |window| window.state().session.preferences.sound.gains[5] == -12.0);
+    window.see("Préréglage de l'égaliseur : Personnalisé");
+    window.capture("50-egaliseur");
+
+    // La recherche effacée, toute la page revient.
+    window.harness.get_all_by_label("Chercher un réglage").last().unwrap().focus();
+    window.harness.step();
+    window.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    window.harness.key_press(Key::Backspace);
+    window.settle();
+    window.click("Qualité audio : Automatique");
+    window.click("Très élevée · 256 kbit/s");
+    window.click("Même volume pour tous les titres");
+    window.see("Niveau : Normal");
+    window.capture("51-son");
+    window.scroll(560.0);
+    let middle = window.harness.get_by_label("Fondu enchaîné").rect().center();
+    window.harness.drag_at(middle);
+    window.harness.step();
+    window.harness.drop_at(middle);
+    window.until("fondu", |window| window.state().session.preferences.sound.crossfade == 6);
+    window.click("Montrer « Lecture en cours » au lancement d'un titre");
+    window.capture("51-son-suite");
+    lea.player.sound_failure();
+    window.scroll(-300.0);
+    window.see("Indisponibles");
+    window.capture("52-son-indisponible");
 }
 
 #[test]

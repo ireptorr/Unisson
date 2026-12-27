@@ -16,8 +16,9 @@ Un client Spotify pour Windows, écrit en Rust jusqu'à l'interface, fait pour �
 - **Playlists** : création, nom, description, image, choix de plusieurs titres, tri, filtre, copier-coller, glisser-déposer pour ranger ou copier, titres recommandés, avertissement avant d'ajouter un doublon.
 - **Podcasts et livres audio** : reprise là où l'écoute s'est arrêtée, épisodes gardés.
 - **Lecteur** : file qu'on réordonne, historique, radio d'un titre, lecture automatique quand la file se vide, lecture aléatoire, répétition, minuteur de veille, autres appareils du compte, plein écran, mini-lecteur au-dessus des autres fenêtres, boutons dans l'aperçu de la barre des tâches.
+- **Son** : égaliseur à six bandes avec ses préréglages, fondu enchaîné jusqu'à 12 secondes, enchaînement sans blanc, même volume pour tous les titres, mono, qualité jusqu'à 256 kbit/s, vitesse des podcasts.
 - **Ton profil et tes statistiques** : titres et artistes les plus écoutés, temps d'écoute, heures et jours. Les statistiques sont calculées sur ton PC et y restent.
-- **Réglages** : accueil, lecture, affichage, notifications, vie privée, démarrage, avec une recherche. `Ctrl + K` mène à n'importe quelle page ou action.
+- **Réglages** : accueil, son, lecture, affichage, notifications, vie privée, démarrage, avec une recherche. `Ctrl + K` mène à n'importe quelle page ou action.
 - **Jams de Spotify** : en lancer un depuis la page Jam ou le menu d'un titre, inviter avec un lien Spotify, rejoindre celui d'un ami qui n'a que l'appli Spotify.
 - **Amis de Spotify** : ce que chacun a écouté en dernier, à lire d'un clic.
 - **Messages de Spotify** : lire et écrire à des gens qui n'ont que l'appli Spotify, leur envoyer un titre. Spotify ne laisse écrire qu'à ceux avec qui tu as déjà partagé un Jam, un Blend ou une playlist.
@@ -92,6 +93,7 @@ Les touches média du clavier marchent aussi, même fenêtre réduite.
 | --- | --- |
 | `crates/app` | L'interface, dessinée par la carte graphique avec [egui](https://github.com/emilk/egui) et wgpu |
 | `crates/core` | Spotify, lecture, amis et jams, sans aucune interface |
+| `crates/sound` | Égaliseur, fondu, volume égal : le traitement du son, compilé en WebAssembly pour le fil audio du lecteur |
 | `crates/windows` | Les boutons de la barre des tâches et le lancement au démarrage. Seule caisse où `unsafe` est permis |
 | `crates/social` | Les règles du serveur d'amis : comptes, messages, jams |
 | `crates/server` | Ce serveur pour une machine ordinaire : axum et SQLite |
@@ -99,7 +101,7 @@ Les touches média du clavier marchent aussi, même fenêtre réduite.
 | `crates/protocol` | Les messages échangés avec le serveur |
 | `crates/testkit` | Un faux Spotify et de faux lecteurs pour les tests |
 
-**Une seule exception au « tout Rust »** : Spotify ne fournit son lecteur officiel que pour le web. Une vue invisible d'un pixel le charge, et [une page de moins de cent lignes](crates/core/page/player.js) relaie ses événements au cœur en Rust. Unisson ne télécharge aucun titre et ne contourne aucune protection.
+**Une seule exception au « tout Rust »** : Spotify ne fournit son lecteur officiel que pour le web. Une vue invisible d'un pixel le charge, [une petite page](crates/core/page/player.js) relaie ses événements au cœur en Rust, et [un script](crates/core/page/sound.js) branche `crates/sound` sur sa sortie, une fois le son déjà déchiffré par le navigateur. Tant qu'aucun réglage du son n'est touché, ce branchement n'a pas lieu. Unisson ne télécharge aucun titre et ne contourne aucune protection.
 
 L'état appartient à une seule tâche, le [chef d'orchestre](crates/core/src/conductor.rs). L'interface en lit des instantanés et lui envoie des commandes : elle n'attend jamais le réseau. Elle ne redessine que lorsque quelque chose bouge.
 
@@ -114,6 +116,7 @@ Le Client ID n'est pas dans le code : GitHub le reprend dans la version précéd
 ### Développer
 
 ```
+rustup target add wasm32-unknown-unknown
 cargo test --workspace
 cargo run -p unisson-server
 cargo run -p unisson
@@ -140,7 +143,9 @@ Sous Linux, la vue du lecteur n'existe pas : le terminal affiche l'adresse à ou
 - Spotify ne montre pas aux autres applications ses recommandations, ses mixes ni le contenu des playlists qu'il compose lui-même (Découvertes de la semaine, Daily Mix…). Unisson les affiche une fois les Jams de Spotify activés. Sans eux, les suggestions viennent de bases ouvertes et de tes écoutes.
 - Seuls les titres ajoutés depuis Unisson se réordonnent dans la file. Spotify ne permet pas de toucher à la suite d'un album ou d'une playlist.
 - L'usage doit rester personnel : les règles de Spotify interdisent tout service commercial bâti sur son lecteur, et elles ne tranchent pas clairement le cas de l'écoute synchronisée.
-- Pas de téléchargement, d'égaliseur, de fondu, de qualité au choix ni de vitesse de lecture : le lecteur officiel n'en laisse pas la possibilité.
+- Pas de téléchargement ni de fichiers locaux, et pas de son sans perte ni de 320 kbit/s : Spotify ne les donne qu'à ses propres applications.
+- Les règles de Spotify pour les développeurs interdisent de superposer deux titres, donc le fondu enchaîné. Il est éteint d'origine.
+- Le choix de la qualité passe par une fonction interne du lecteur officiel : s'il change, la qualité redevient automatique.
 
 ## Remerciements
 

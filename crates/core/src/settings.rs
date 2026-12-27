@@ -65,10 +65,13 @@ pub struct Preferences {
     pub close_minimizes: bool,
     /// Temps restant à la place de la durée.
     pub remaining_time: bool,
+    /// Lancer un titre ouvre son panneau à droite.
+    pub panel_on_play: bool,
 
     /// Des titres du même genre prennent la suite quand la musique se termine.
     pub autoplay: bool,
     pub hide_explicit: bool,
+    pub sound: Sound,
     /// Suggestions tirées des bases ouvertes MusicBrainz, ListenBrainz et Wikipédia.
     pub discover: bool,
     /// Garder sur cet ordinateur ce qui a été écouté.
@@ -98,14 +101,69 @@ impl Default for Preferences {
             start_minimized: false,
             close_minimizes: false,
             remaining_time: false,
+            panel_on_play: false,
             autoplay: true,
             hide_explicit: false,
+            sound: Sound::default(),
             discover: true,
             keep_listens: true,
             searches: Vec::new(),
             codes: false,
         }
     }
+}
+
+/// Nombre de bandes de l'égaliseur, celles de Spotify : 60, 150 et 400 Hz, 1, 2,4 et 15 kHz.
+pub const BANDS: usize = 6;
+
+/// Réglages du son. Ceux d'origine laissent le lecteur de Spotify exactement tel quel.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sound {
+    pub quality: Quality,
+    /// En secondes ; 0 pour aucun.
+    pub crossfade: u8,
+    pub gapless: bool,
+    pub equalizer: bool,
+    /// Gain de chaque bande, en décibels.
+    pub gains: [f32; BANDS],
+    pub normalize: bool,
+    pub level: Level,
+    pub mono: bool,
+    pub podcast_speed: f32,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            quality: Quality::default(),
+            crossfade: 0,
+            gapless: false,
+            equalizer: false,
+            gains: [0.0; BANDS],
+            normalize: false,
+            level: Level::default(),
+            mono: false,
+            podcast_speed: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quality {
+    #[default]
+    Auto,
+    Normal,
+    VeryHigh,
+}
+
+/// Niveau auquel tous les titres sont ramenés, comme dans l'appli Spotify.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Level {
+    Loud,
+    #[default]
+    Normal,
+    Quiet,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

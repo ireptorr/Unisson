@@ -23,6 +23,7 @@ pub mod player_view;
 mod shelf;
 mod side;
 mod sidebar;
+mod sound;
 mod spotify_people;
 mod spotify_thread;
 mod stage;

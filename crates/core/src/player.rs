@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::settings::{BANDS, Level, Quality, Sound};
 use crate::spotify::RepeatMode;
 use crate::spotify::model::{Named, Playback, Track, raw};
 
@@ -37,6 +38,10 @@ pub struct Player {
     pub context: Option<String>,
     /// Le titre en cours est dans les titres likés ; `None` tant qu'on ne sait pas.
     pub saved: Option<bool>,
+    /// Vitesse des podcasts sur cet appareil.
+    pub podcast_speed: f32,
+    /// Le traitement du son n'a pas pu démarrer sur cet ordinateur.
+    pub sound_failed: bool,
 }
 
 impl Default for Player {
@@ -55,6 +60,8 @@ impl Default for Player {
             starting: false,
             context: None,
             saved: None,
+            podcast_speed: 1.0,
+            sound_failed: false,
         }
     }
 }
@@ -62,7 +69,11 @@ impl Default for Player {
 impl Player {
     pub fn position_at(&self, now: Instant) -> Duration {
         let elapsed = if self.paused { Duration::ZERO } else { now.saturating_duration_since(self.at) };
-        (self.position + elapsed).min(self.duration)
+        (self.position + elapsed.mul_f32(self.speed())).min(self.duration)
+    }
+
+    fn speed(&self) -> f32 {
+        if self.track.as_ref().is_some_and(Track::is_episode) { self.podcast_speed } else { 1.0 }
     }
 
     pub fn is_current(&self, uri: &str) -> bool {
@@ -124,7 +135,7 @@ impl Player {
 
     /// Temps avant la fin du titre, s'il joue.
     pub fn left(&self, now: Instant) -> Option<Duration> {
-        (!self.paused && !self.duration.is_zero()).then(|| self.duration.saturating_sub(self.position_at(now)))
+        (!self.paused && !self.duration.is_zero()).then(|| self.duration.saturating_sub(self.position_at(now)).div_f32(self.speed()))
     }
 }
 
@@ -142,6 +153,7 @@ pub enum PageEvent {
     Lost,
     State { state: Option<SdkState> },
     Unplayable,
+    SoundFailed { reason: String },
     Failed { reason: Reason },
 }
 
@@ -176,7 +188,60 @@ pub enum PageOrder {
     Previous,
     Seek { position: u64 },
     Volume { volume: f32 },
+    Sound { tuning: Tuning },
     Reset,
+}
+
+/// Réglages du son, tels que les attend `page/sound.js`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Tuning {
+    /// En bits par seconde ; 0 laisse le lecteur choisir.
+    quality: u32,
+    crossfade: u8,
+    gapless: bool,
+    bands: Option<[f32; BANDS]>,
+    mono: bool,
+    /// Niveau visé, en LUFS.
+    level: Option<f32>,
+    speed: f32,
+}
+
+impl Tuning {
+    /// `together` : on écoute à plusieurs, et prendre de l'avance décalerait tout le monde.
+    /// `plain` : le traitement ne marche pas ici, il ne reste que ce que fait le lecteur seul.
+    pub fn new(sound: &Sound, together: bool, plain: bool) -> Self {
+        let speed = if together { 1.0 } else { sound.podcast_speed.clamp(0.5, 3.5) };
+        let quality = match sound.quality {
+            Quality::Auto => 0,
+            Quality::Normal => 128_000,
+            Quality::VeryHigh => 256_000,
+        };
+        if plain {
+            return Self { quality, crossfade: 0, gapless: false, bands: None, mono: false, level: None, speed };
+        }
+        Self {
+            quality,
+            crossfade: if together { 0 } else { sound.crossfade.min(12) },
+            gapless: sound.gapless && !together,
+            bands: sound.equalizer.then_some(sound.gains),
+            mono: sound.mono,
+            level: sound.normalize.then_some(match sound.level {
+                Level::Loud => -11.0,
+                Level::Normal => -14.0,
+                Level::Quiet => -19.0,
+            }),
+            speed,
+        }
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    /// Avance que le lecteur prend sur ce qui s'entend : il finit ses titres d'autant plus tôt.
+    pub fn lead(&self) -> Duration {
+        if self.crossfade > 0 || self.gapless { Duration::from_secs(u64::from(self.crossfade) + 2) } else { Duration::ZERO }
+    }
 }
 
 /// L'oreille suit une courbe : au carré, le milieu du curseur sonne à moitié.

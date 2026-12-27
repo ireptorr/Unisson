@@ -48,6 +48,8 @@ impl Playing {
 
 #[derive(Default)]
 struct Shared {
+    /// Derniers réglages du son reçus.
+    tuning: Mutex<Value>,
     playing: Mutex<Option<Playing>>,
     page: Mutex<Option<mpsc::UnboundedSender<Value>>>,
 }
@@ -130,6 +132,15 @@ impl FakePlayer {
         playing.as_ref().map(|playing| (playing.track()["uri"].as_str().unwrap().to_owned(), playing.position(), playing.paused))
     }
 
+    pub fn tuning(&self) -> Value {
+        self.0.tuning.lock().unwrap().clone()
+    }
+
+    /// Le traitement du son n'a pas pu se brancher.
+    pub fn sound_failure(&self) {
+        self.0.tell(json!({ "event": "sound_failed", "reason": "silence" }));
+    }
+
     /// Touche pause du clavier : le lecteur l'apprend avant l'application.
     pub fn media_key(&self) {
         self.0.change(|playing| playing.paused = !playing.paused);
@@ -161,6 +172,7 @@ async fn converse(shared: &Shared, origin: &str, address: &str) {
                     "next" => shared.step(1),
                     "previous" => shared.step(-1),
                     "volume" => {}
+                    "sound" => *shared.tuning.lock().unwrap() = order["tuning"].clone(),
                     "reset" => {
                         *shared.playing.lock().unwrap() = None;
                         return;

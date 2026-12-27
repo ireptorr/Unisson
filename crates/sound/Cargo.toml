@@ -1,0 +1,9 @@
+[package]
+name = "unisson-sound"
+description = "Traitement du son d'Unisson : égaliseur, fondu enchaîné, volume égal, limiteur"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

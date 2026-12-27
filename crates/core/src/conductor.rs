@@ -14,7 +14,7 @@ use crate::discover::Discover;
 use crate::jam::{CHECK, Follower, Order, Outside};
 use crate::listens::{Listen, Listens};
 use crate::plan::Plan;
-use crate::player::{PageEvent, PageOrder, Status as PlayerStatus, loudness};
+use crate::player::{PageEvent, PageOrder, Status as PlayerStatus, Tuning, loudness};
 use crate::settings::{self, Last, Preferences, Settings};
 use crate::social::{Link, Status, now_ms};
 use crate::spotify::model::{Card, Device, Kind, Named, Playback, PlaylistEdit, Track};
@@ -322,6 +322,8 @@ pub struct Conductor {
     listening: Option<Listening>,
     /// Où reprendre au premier appui sur Lecture.
     resume: Option<Last>,
+    /// Derniers réglages du son donnés à la page.
+    tuning: Option<Tuning>,
     page: Option<mpsc::Sender<PageOrder>>,
     device: Option<String>,
     player_missing: bool,
@@ -401,6 +403,7 @@ impl Conductor {
             followed: None,
             listening: None,
             resume: None,
+            tuning: None,
             page: None,
             device: None,
             player_missing: false,
@@ -459,6 +462,7 @@ impl Conductor {
                     }
                 }
             }
+            self.tune();
             self.publish();
         }
     }
@@ -640,7 +644,8 @@ impl Conductor {
         self.state.created = None;
         self.state.library += 1;
         let volume = self.state.player.volume;
-        self.state.player = crate::Player { volume, ..Default::default() };
+        let sound_failed = self.state.player.sound_failed;
+        self.state.player = crate::Player { volume, sound_failed, ..Default::default() };
         if self.player_missing {
             self.state.player.status = PlayerStatus::Failed(NO_WEBVIEW);
         }
@@ -741,7 +746,7 @@ impl Conductor {
 
     fn hand_over_due(&self, now: Instant) -> Option<Instant> {
         self.plan.head().filter(|_| self.here() && self.state.player.repeat != RepeatMode::Track)?;
-        Some(now + self.state.player.left(now.into_std())?.saturating_sub(HAND_OVER))
+        Some(now + self.state.player.left(now.into_std())?.saturating_sub(HAND_OVER + self.lead()))
     }
 
     /// Confie le premier titre de la file à Spotify, et y passe tout de suite si `skip`.
@@ -789,7 +794,7 @@ impl Conductor {
 
     fn following_due(&self, now: Instant) -> Option<Instant> {
         self.to_follow().filter(|track| self.followed.as_ref() != Some(&track.uri))?;
-        Some(now + self.state.player.left(now.into_std())?.saturating_sub(LOOK_AHEAD))
+        Some(now + self.state.player.left(now.into_std())?.saturating_sub(LOOK_AHEAD + self.lead()))
     }
 
     fn find_following(&mut self, now: bool) {
@@ -899,7 +904,49 @@ impl Conductor {
     fn start_player(&mut self) {
         if self.page.is_some() && self.state.session.logged_in {
             self.state.player.status = PlayerStatus::Loading;
+            self.tuning = None;
+            self.tune();
             self.order(PageOrder::Start { volume: loudness(self.state.player.volume) });
+        }
+    }
+
+    /// Donne à la page les réglages du son, s'ils ont changé.
+    fn tune(&mut self) {
+        let together = self.state.social.jam.is_some() || self.state.spotify_jam.room.is_some();
+        let tuning = Tuning::new(&self.state.session.preferences.sound, together, self.state.player.sound_failed);
+        let speed = if self.state.devices.remote.is_none() && !together { tuning.speed() } else { 1.0 };
+        #[allow(clippy::float_cmp)]
+        if self.state.player.podcast_speed != speed {
+            self.change_player(|player| {
+                player.jump(player.position_at(std::time::Instant::now()));
+                player.podcast_speed = speed;
+            });
+        }
+        if self.page.is_some() && self.tuning != Some(tuning) {
+            self.tuning = Some(tuning);
+            self.order(PageOrder::Sound { tuning });
+        }
+    }
+
+    fn lead(&self) -> Duration {
+        self.tuning.map_or(Duration::ZERO, |tuning| tuning.lead())
+    }
+
+    /// Le son ne peut plus sortir de cette page : on repart d'une neuve, sans traitement, là où en était le titre.
+    fn sound_failed(&mut self, reason: &str) {
+        tracing::warn!(reason, "traitement du son impossible");
+        self.state.player.sound_failed = true;
+        self.notify("Égaliseur et fondu indisponibles ici, la musique continue sans.");
+        let playing = !self.state.player.paused && self.here();
+        self.resume = None;
+        self.keep_place();
+        self.device = None;
+        self.order(PageOrder::Reset);
+        if self.state.player.track.is_some() && self.here() {
+            self.resume = self.settings.get().last;
+        }
+        if playing {
+            self.play_resumed();
         }
     }
 
@@ -934,6 +981,7 @@ impl Conductor {
                 self.state.player.starting = false;
                 self.notify("Ce titre ne peut pas être lu.");
             }
+            PageEvent::SoundFailed { reason } => self.sound_failed(&reason),
             PageEvent::Failed { reason } => {
                 self.device = None;
                 self.state.player.status = PlayerStatus::Failed(reason.text());

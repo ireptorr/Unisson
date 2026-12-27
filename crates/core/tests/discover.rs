@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use testkit::{Person, World, uri};
 use unisson_core::model::Track;
-use unisson_core::{Command, Preferences, RadioSeed, Remote, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
+use unisson_core::{Command, Preferences, Quality, RadioSeed, Remote, Sound, SpotifyJamAsk as Ask, SpotifyJamStep as Step};
 
 #[track_caller]
 fn ready<T>(remote: &Remote<T>) -> Arc<T> {
@@ -76,6 +76,37 @@ fn la_file_se_range_et_la_musique_ne_s_arrete_pas() {
     hears(&lea, 4);
     // Un titre court peut déjà avoir confié le suivant à Spotify, qui le garde.
     lea.wait("sans suite", |state| state.player.is_current(&uri(4)) && state.plan.iter().all(|item| item.sent));
+}
+
+#[test]
+fn les_reglages_du_son_arrivent_au_lecteur() {
+    let world = World::new();
+    let lea = world.stranger("lea");
+    world.log_in(&lea);
+    let tuned = |what: &str, ready: &dyn Fn(&serde_json::Value) -> bool| lea.wait(what, |_| ready(&lea.player.tuning()));
+    tuned("réglages d'origine", &|sound| sound["crossfade"] == 0 && sound["bands"].is_null() && sound["level"].is_null());
+
+    let gains = [6.0, 0.0, -3.0, 0.0, 0.0, 12.0];
+    let sound = Sound { quality: Quality::VeryHigh, crossfade: 6, equalizer: true, gains, normalize: true, mono: true, ..Sound::default() };
+    lea.core.send(Command::Prefer(Preferences { sound, ..Preferences::default() }));
+    tuned("réglages choisis", &|sound| {
+        sound["quality"] == 256_000
+            && sound["crossfade"] == 6
+            && sound["bands"][5] == 12.0
+            && sound["level"] == -14.0
+            && sound["mono"] == true
+    });
+
+    // S'il ne peut pas se brancher, le lecteur repart sans lui et reprend le titre où il en était.
+    let tracks = liked(&lea);
+    lea.core.send(Command::Play { tracks: tracks.clone(), start: 1, context: None });
+    hears(&lea, 1);
+    lea.wait("en lecture", |state| state.player.is_current(&uri(1)) && !state.player.paused);
+    lea.player.sound_failure();
+    lea.wait("échec dit", |state| state.player.sound_failed);
+    tuned("sans traitement", &|sound| sound["quality"] == 256_000 && sound["crossfade"] == 0 && sound["bands"].is_null());
+    lea.wait("lecteur reparti", |state| state.player.status == unisson_core::PlayerStatus::Ready);
+    hears(&lea, 1);
 }
 
 #[test]

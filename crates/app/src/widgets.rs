@@ -304,6 +304,18 @@ pub fn switch(ui: &mut Ui, on: bool, label: &str) -> bool {
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
+/// Bouton rond qui porte un mot très court à la place d'un pictogramme.
+pub fn text_icon(ui: &Ui, center: Pos2, id: Id, text: &str, label: &str, lit: bool, enabled: bool) -> Response {
+    let rect = Rect::from_center_size(center, vec2(38.0, 32.0));
+    let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("{label} : {text}")));
+    let hover = ui.ctx().animate_bool_with_time(id.with("survol"), response.hovered() && enabled, quick());
+    let ink = if lit { music() } else { mix(SOFT, TEXT, hover) };
+    ui.painter().text(center, Align2::CENTER_CENTER, text, strong(14.0), ink.gamma_multiply(if enabled { 1.0 } else { 0.4 }));
+    focus_ring(ui, &response, rect, 10);
+    if enabled { response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label) } else { response }
+}
+
 /// Bouton qui montre le choix en cours et ouvre la liste des autres.
 pub fn choice<T: Copy + PartialEq>(ui: &mut Ui, label: &str, now: T, all: &[(T, &str)]) -> Option<T> {
     let text = all.iter().find(|(value, _)| *value == now).map_or("Personnalisé", |(_, text)| text);

@@ -75,6 +75,7 @@ pub struct App {
 #[derive(Default)]
 struct Seen {
     unread: u32,
+    starting: bool,
     title: String,
     focus_requests: u64,
     reading: Option<String>,
@@ -132,6 +133,10 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational));
         }
         self.seen.unread = unread;
+        if state.player.starting && !self.seen.starting && state.session.preferences.panel_on_play {
+            self.side = Some(Side::Playing);
+        }
+        self.seen.starting = state.player.starting;
         if state.focus_requests != self.seen.focus_requests {
             self.seen.focus_requests = state.focus_requests;
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));

@@ -180,7 +180,19 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
     let near = far * 0.52 + size * 0.14;
     let spot = |x: f32| pos2(center.x + x, center.y);
 
-    if IconButton::new(icons::SHUFFLE, "Lecture aléatoire")
+    // Un podcast se règle autrement : sa vitesse, et des petits sauts.
+    let episode = state.player.track.as_ref().is_some_and(unisson_core::model::Track::is_episode);
+    if episode {
+        crate::sound::speed_button(ui, cx, spot(-far), id.with("vitesse"), free && state.devices.remote.is_none());
+        for (x, text, label, forward) in [(-near, "−15", "Reculer de 15 secondes", false), (near, "+15", "Avancer de 15 secondes", true)]
+        {
+            if widgets::text_icon(ui, spot(x), id.with(label), text, label, false, control).clicked() {
+                let now = state.player.position_at(Instant::now());
+                let step = Duration::from_secs(15);
+                cx.send(Command::Seek(if forward { now + step } else { now.saturating_sub(step) }));
+            }
+        }
+    } else if IconButton::new(icons::SHUFFLE, "Lecture aléatoire")
         .lit(state.player.shuffle, music())
         .enabled(free)
         .show(ui, spot(-far), id.with("aleatoire"))
@@ -188,12 +200,13 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
     {
         cx.send(Command::Shuffle);
     }
-    if IconButton::new(icons::SKIP_BACK_FILLED, "Titre précédent")
-        .size(21.0)
-        .lit(control, TEXT)
-        .enabled(control)
-        .show(ui, spot(-near), id.with("precedent"))
-        .clicked()
+    if !episode
+        && IconButton::new(icons::SKIP_BACK_FILLED, "Titre précédent")
+            .size(21.0)
+            .lit(control, TEXT)
+            .enabled(control)
+            .show(ui, spot(-near), id.with("precedent"))
+            .clicked()
     {
         cx.send(Command::Previous);
     }
@@ -201,7 +214,7 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
         .size(21.0)
         .lit(control, TEXT)
         .enabled(control)
-        .show(ui, spot(near), id.with("suivant"))
+        .show(ui, spot(if episode { far } else { near }), id.with("suivant"))
         .clicked()
     {
         cx.send(Command::Next);
@@ -212,7 +225,12 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
         RepeatMode::Context => (icons::REPEAT, "Répéter le titre"),
         RepeatMode::Track => (icons::REPEAT_1, "Ne plus répéter"),
     };
-    if IconButton::new(icon, label).lit(repeat != RepeatMode::Off, music()).enabled(free).show(ui, spot(far), id.with("repeter")).clicked()
+    if !episode
+        && IconButton::new(icon, label)
+            .lit(repeat != RepeatMode::Off, music())
+            .enabled(free)
+            .show(ui, spot(far), id.with("repeter"))
+            .clicked()
     {
         cx.send(Command::Repeat);
     }

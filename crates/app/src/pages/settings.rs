@@ -6,6 +6,7 @@ use super::Route;
 use crate::cx::Cx;
 use crate::dialogs::Dialog;
 use crate::format::count;
+use crate::sound::SoundSettings;
 use crate::theme::{ACCENTS, LINE, SOFT, TEXT, accent_color, body, music, strong};
 use crate::widgets::{self, Tone, bar, button, checkbox, code, heading, hint, page_title, text_field};
 
@@ -16,6 +17,7 @@ pub struct Settings {
     client_id: ClientId,
     server: String,
     advanced: bool,
+    sound: SoundSettings,
     search: String,
 }
 
@@ -54,18 +56,23 @@ fn wrapped_hint(ui: &mut Ui, text: &str) {
 
 /// Une ligne de réglage : son nom et une phrase à gauche, sa commande à droite.
 /// Une recherche en cours cache celles qui ne la concernent pas.
-struct Lines<'a> {
+pub struct Lines<'a> {
     words: &'a str,
 }
 
 impl Lines<'_> {
-    fn heading(&self, ui: &mut Ui, text: &str) {
+    /// Vrai si la recherche en cours, s'il y en a une, concerne ce mot.
+    pub fn concerns(&self, word: &str) -> bool {
+        word.contains(self.words)
+    }
+
+    pub fn heading(&self, ui: &mut Ui, text: &str) {
         if self.words.is_empty() {
             heading(ui, text);
         }
     }
 
-    fn line(&self, ui: &mut Ui, name: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
+    pub fn line(&self, ui: &mut Ui, name: &str, detail: &str, control: impl FnOnce(&mut Ui)) {
         if !self.words.is_empty() && !format!("{name} {detail}").to_lowercase().contains(self.words) {
             return;
         }
@@ -84,7 +91,7 @@ impl Lines<'_> {
         control(&mut ui.new_child(UiBuilder::new().max_rect(place).layout(layout).id_salt(name)));
     }
 
-    fn switch(&self, ui: &mut Ui, name: &str, detail: &str, on: bool, change: impl FnOnce()) {
+    pub fn switch(&self, ui: &mut Ui, name: &str, detail: &str, on: bool, change: impl FnOnce()) {
         self.line(ui, name, detail, |ui| {
             if widgets::switch(ui, on, name) {
                 change();
@@ -92,7 +99,7 @@ impl Lines<'_> {
         });
     }
 
-    fn choice<T: Copy + PartialEq>(&self, ui: &mut Ui, name: &str, detail: &str, now: T, all: &[(T, &str)], change: impl FnOnce(T)) {
+    pub fn choice<T: Copy + PartialEq>(&self, ui: &mut Ui, name: &str, detail: &str, now: T, all: &[(T, &str)], change: impl FnOnce(T)) {
         self.line(ui, name, detail, |ui| {
             if let Some(chosen) = widgets::choice(ui, name, now, all) {
                 change(chosen);
@@ -116,6 +123,7 @@ impl Settings {
             client_id: ClientId::new(cx),
             server: cx.state.session.server.clone().unwrap_or_default(),
             advanced: false,
+            sound: SoundSettings::default(),
             search: String::new(),
         }
     }
@@ -126,6 +134,7 @@ impl Settings {
         let words = self.search.trim().to_lowercase();
         let lines = Lines { words: &words };
         account(ui, cx, &lines);
+        self.sound.ui(ui, cx, &lines);
         playing(ui, cx, &lines);
         display(ui, cx, &lines);
         library(ui, cx, &lines);
@@ -265,14 +274,12 @@ fn playing(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
         now.remaining_time,
         || cx.prefer(|preferences| preferences.remaining_time = !now.remaining_time),
     );
-    lines.line(
+    lines.switch(
         ui,
-        "Qualité, égaliseur, fondu et normalisation",
-        "Le lecteur officiel que Spotify donne aux autres applications les règle seul. Unisson ne peut pas y toucher.",
-        |ui| {
-            let (_, rect) = ui.allocate_space(vec2(110.0, 30.0));
-            widgets::paint_line(ui, rect.left_center(), "Automatique", strong(13.5), SOFT, 110.0);
-        },
+        "Montrer « Lecture en cours » au lancement d'un titre",
+        "Le panneau de droite s'ouvre avec la pochette et les crédits.",
+        now.panel_on_play,
+        || cx.prefer(|preferences| preferences.panel_on_play = !now.panel_on_play),
     );
 }
 

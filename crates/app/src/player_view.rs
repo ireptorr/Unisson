@@ -28,6 +28,8 @@ mod view {
                 .with_additional_browser_args(ARGUMENTS)
                 // La clé n'est donnée qu'à notre page, jamais au cadre de Spotify.
                 .with_initialization_script_for_main_only(format!("window.unissonKey = '{}';", core.player_key()), true)
+                // Le traitement du son va dans tous les cadres, et ne s'active que dans celui du lecteur.
+                .with_initialization_script_for_main_only(Core::sound_script(), false)
                 .with_url(core.player_page())
                 .with_navigation_handler(move |url| url == origin || url.starts_with("https://sdk.scdn.co/"))
                 .with_bounds(Rect { position: LogicalPosition::new(0, 0).into(), size: LogicalSize::new(1, 1).into() })

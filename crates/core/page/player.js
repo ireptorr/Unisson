@@ -5,8 +5,23 @@
   const waiting = [];
   let socket = null;
   let sdk = null;
+  // Le traitement du son vit dans le cadre de Spotify (sound.js). Hors de l'application, il n'y en a pas.
+  let sound = null;
+  let tuning = null;
+  let lead = 0;
 
   const send = (message) => socket?.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
+  window.addEventListener('message', (event) => {
+    if (event.data !== 'unisson-sound' || event.origin !== 'https://sdk.scdn.co') return;
+    event.stopImmediatePropagation();
+    [sound] = event.ports;
+    sound.onmessage = ({ data }) => {
+      lead = data.lead ?? lead;
+      if (data.failed) send({ event: 'sound_failed', reason: data.failed });
+    };
+    if (tuning) sound.postMessage(['set', tuning]);
+  });
+
   const failed = (reason) => () => send({ event: 'failed', reason });
 
   function create(volume) {
@@ -21,7 +36,14 @@
     });
     sdk.addListener('ready', ({ device_id: device }) => send({ event: 'ready', device }));
     sdk.addListener('not_ready', () => send({ event: 'lost' }));
-    sdk.addListener('player_state_changed', (state) => send({ event: 'state', state }));
+    sdk.addListener('player_state_changed', (state) => {
+      if (state) {
+        sound?.postMessage(['track', { uri: state.track_window.current_track?.uri, duration: state.duration / 1000 }]);
+        // Le lecteur prend de l'avance pour le fondu : on annonce ce qui s'entend, pas ce qu'il a déjà lu.
+        state.position = Math.max(0, state.position - lead * 1000);
+      }
+      send({ event: 'state', state });
+    });
     sdk.addListener('playback_error', () => send({ event: 'unplayable' }));
     sdk.addListener('initialization_error', failed('unsupported'));
     sdk.addListener('authentication_error', failed('refused'));
@@ -44,8 +66,18 @@
     token({ token }) {
       for (const give of waiting.splice(0)) give(token);
     },
-    pause: () => sdk?.pause(),
-    resume: () => sdk?.resume(),
+    pause() {
+      sound?.postMessage(['freeze', true]);
+      sdk?.pause();
+    },
+    resume() {
+      sound?.postMessage(['freeze', false]);
+      sdk?.resume();
+    },
+    sound({ tuning: next }) {
+      tuning = next;
+      sound?.postMessage(['set', next]);
+    },
     next: () => sdk?.nextTrack(),
     previous: () => sdk?.previousTrack(),
     seek: ({ position }) => sdk?.seek(position),
