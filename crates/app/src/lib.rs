@@ -16,6 +16,7 @@ mod format;
 mod hearts;
 mod icons;
 mod look;
+mod news;
 mod pages;
 mod palette;
 mod people;
@@ -34,6 +35,7 @@ mod thread;
 mod toasts;
 mod tracks;
 mod transport;
+pub mod tray;
 mod update;
 mod widgets;
 

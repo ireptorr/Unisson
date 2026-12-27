@@ -51,6 +51,8 @@ pub struct Preferences {
     /// Adresses gardées en haut de la bibliothèque.
     pub pins: Vec<String>,
     pub folders: Vec<Folder>,
+    /// Dossiers de l'appli Spotify dépliés ici.
+    pub open_folders: Vec<String>,
     /// Une ligne par titre, sans pochette.
     pub compact_tracks: bool,
 
@@ -95,6 +97,11 @@ pub struct Preferences {
     pub hidden: Vec<Hidden>,
     /// Prévenir quand un artiste suivi sort quelque chose.
     pub announce_releases: bool,
+    /// Sorties déjà signalées, et le jour où on les a cherchées.
+    pub known_releases: Vec<String>,
+    pub releases_day: String,
+    /// Sorties que la cloche signale encore.
+    pub new_releases: usize,
     /// Adresse d'un serveur mandataire, appliquée au lancement.
     pub proxy: Option<String>,
     /// Laisser la carte graphique dessiner. S'applique au lancement.
@@ -119,6 +126,7 @@ impl Default for Preferences {
             library_sort: LibrarySort::default(),
             pins: Vec::new(),
             folders: Vec::new(),
+            open_folders: Vec::new(),
             compact_tracks: false,
             ambience: true,
             accent: Accent::default(),
@@ -142,6 +150,9 @@ impl Default for Preferences {
             local: LocalFiles::default(),
             hidden: Vec::new(),
             announce_releases: true,
+            known_releases: Vec::new(),
+            releases_day: String::new(),
+            new_releases: 0,
             proxy: None,
             hardware: true,
             searches: Vec::new(),

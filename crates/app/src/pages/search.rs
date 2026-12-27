@@ -92,6 +92,11 @@ pub fn target(text: &str) -> Option<Target> {
     };
     let mut parts = path.split(':').filter(|part| !part.starts_with("intl-") && !part.is_empty());
     let (kind, id) = (parts.next()?, parts.next()?.to_owned());
+    // Le nom d'un compte admet quelques signes de plus.
+    let named = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-');
+    if kind == "user" && parts.next().is_none() && id.bytes().all(named) {
+        return Some(Target::Page(Route::Person(id)));
+    }
     if !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return None;
     }
@@ -295,6 +300,7 @@ fn everything(ui: &mut Ui, cx: &mut Cx, text: &str, found: &Found) -> Option<Tab
         nothing(ui, text);
         return None;
     }
+    super::genres::named(ui, cx, text);
     if let Some(card) = best(text, found) {
         heading(ui, "Meilleur résultat");
         best_card(ui, cx, card);
@@ -392,7 +398,8 @@ mod tests {
         assert_eq!(target("https://open.spotify.com/intl-fr/album/4aawy?si=x"), page(Route::Album("4aawy".into())));
         assert_eq!(target("spotify:playlist:37i9d"), page(Route::Playlist("37i9d".into())));
         assert_eq!(target(" https://open.spotify.com/track/7ouMY "), Some(Target::Track("7ouMY".into())));
-        for other in ["daft punk", "https://exemple.fr/track/a", "spotify:track:../me", "https://open.spotify.com/user/lea"] {
+        assert_eq!(target("https://open.spotify.com/user/lea.d_1?si=x"), page(Route::Person("lea.d_1".into())));
+        for other in ["daft punk", "https://exemple.fr/track/a", "spotify:track:../me", "https://open.spotify.com/user/a/b"] {
             assert_eq!(target(other), None, "{other}");
         }
     }

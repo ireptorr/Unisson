@@ -5,7 +5,7 @@ use eframe::egui::{
     vec2,
 };
 use unisson_core::model::{Card, Track};
-use unisson_core::{ArtistMore, Command, Credit, LIKED, Line, Planned, Remote};
+use unisson_core::{ArtistMore, Command, Credit, FILES, LIKED, Line, Planned, Remote};
 
 use crate::canvas::Canvas;
 use crate::cards::card_route;
@@ -90,6 +90,9 @@ fn source(cx: &Cx) -> Option<(String, Option<Route>)> {
     if uri == LIKED {
         return Some(("Titres likés".to_owned(), Some(Route::Liked)));
     }
+    if uri == FILES {
+        return Some(("Fichiers locaux".to_owned(), Some(Route::Files)));
+    }
     let card = cx.shelf.find(uri);
     let route = card.map(card_route).or_else(|| match target(uri)? {
         Target::Page(route) => Some(route),
@@ -158,6 +161,20 @@ impl Queue {
             planned(ui, cx, "choisis", &chosen);
         }
 
+        if cx.state.driven {
+            // Unisson déroule lui-même cette liste : Spotify n'en sait rien.
+            if auto.is_empty() && chosen.is_empty() {
+                empty(ui, "Rien ensuite", "Ajoute des titres depuis leur menu, avec « Lire ensuite » ou « Ajouter à la file ».");
+            } else if !auto.is_empty() {
+                match source(cx) {
+                    Some((name, route)) => from_line(ui, cx, &name, route.as_ref()),
+                    None => label(ui, "Ensuite"),
+                }
+                planned(ui, cx, "auto", &auto);
+            }
+            save_queue(ui, cx, &playing, &plan, &[]);
+            return ui.add_space(PAD);
+        }
         if self.tracks.as_ref().is_none_or(|(known, _)| *known != of) {
             self.tracks = Some((of, cx.core.fetch(|api| async move { api.queue().await })));
         }
@@ -168,6 +185,7 @@ impl Queue {
         }
         let Some(shown) = &self.shown else { return };
         let from = source(cx);
+        let mut spotify = Vec::new();
         let mut nothing = chosen.is_empty() && auto.is_empty();
         let retry = loaded(ui, shown, |ui, tracks| {
             // Spotify répète le titre en cours quand rien ne le suit, et connaît déjà ce qu'Unisson vient de lui confier.
@@ -183,6 +201,7 @@ impl Queue {
                 None => label(ui, "Ensuite"),
             }
             rows(ui, cx, "file", &rest, cx.state.player.context.clone());
+            spotify = rest;
         });
         if retry {
             self.tracks = None;
@@ -204,6 +223,7 @@ impl Queue {
         if nothing && self.shown.as_ref().is_some_and(|shown| matches!(shown.get(), Some(Ok(_)))) {
             empty(ui, "Rien ensuite", "Ajoute des titres depuis leur menu, avec « Lire ensuite » ou « Ajouter à la file ».");
         }
+        save_queue(ui, cx, &playing, &plan, &spotify);
         ui.add_space(PAD);
     }
 
@@ -217,6 +237,24 @@ impl Queue {
             self.history = None;
         }
     }
+}
+
+/// Garde la file comme playlist : le titre en cours, puis tout ce qui suit.
+fn save_queue(ui: &mut Ui, cx: &mut Cx, playing: &Option<Track>, plan: &[Planned], spotify: &[Track]) {
+    let (auto, chosen): (Vec<&Planned>, Vec<&Planned>) = plan.iter().partition(|planned| planned.auto);
+    let tracks = |list: &[&Planned]| list.iter().map(|planned| planned.track.clone()).collect::<Vec<_>>();
+    let all = playing.iter().cloned().chain(tracks(&chosen)).chain(spotify.iter().cloned()).chain(tracks(&auto));
+    let all: Vec<Track> = all.filter(|track| !track.is_local() && !track.is_episode()).collect();
+    if all.len() < 2 {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.vertical_centered(|ui| {
+        if button(ui, "Garder la file dans une playlist", Tone::Quiet).clicked() {
+            let dialog = Dialog::pick_playlist(cx, all.into());
+            cx.open(dialog);
+        }
+    });
 }
 
 fn label(ui: &mut Ui, text: &str) {
@@ -285,7 +323,13 @@ fn planned(ui: &mut Ui, cx: &mut Cx, salt: &str, list: &[&Planned]) {
         }
         let left = art.right() + 12.0;
         let width = rect.right() - left - if hovered { 78.0 } else { 14.0 };
-        widgets::paint_line(ui, pos2(left, y - 9.5), &track.name, strong(14.5), TEXT, width);
+        let suggested = cx.state.smart.as_ref().is_some_and(|smart| smart.contains(&track.uri));
+        let shift = if suggested { 20.0 } else { 0.0 };
+        if suggested {
+            // Glissé là par la lecture aléatoire intelligente.
+            widgets::paint_icon(ui, pos2(left + 7.0, y - 9.5), icons::SPARKLES, 13.0, music());
+        }
+        widgets::paint_line(ui, pos2(left + shift, y - 9.5), &track.name, strong(14.5), TEXT, width - shift);
         widgets::links(ui, cx, pos2(left, y + 10.5), width, 13.0, id.with("artistes"), &artist_routes(&track.artists, track.is_episode()));
         let remove = pos2(rect.right() - 24.0, y);
         let gone = format!("Enlever {} de la file", track.name);

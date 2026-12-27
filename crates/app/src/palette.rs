@@ -49,6 +49,7 @@ enum Act {
     NewFolder,
     Shortcuts,
     Radio,
+    Private,
 }
 
 fn actions() -> Vec<Entry> {
@@ -57,6 +58,7 @@ fn actions() -> Vec<Entry> {
         (icons::COMPASS, "Explorer", Route::Search),
         (icons::LIBRARY, "Ta bibliothèque", Route::Library),
         (icons::HEART, "Titres likés", Route::Liked),
+        (icons::HARD_DRIVE, "Fichiers locaux", Route::Files),
         (icons::WAND_SPARKLES, "Conçu pour toi", Route::Mixes),
         (icons::TRENDING_UP, "Tendances", Route::Charts),
         (icons::BELL, "Nouveautés de tes artistes", Route::Releases),
@@ -83,6 +85,7 @@ fn actions() -> Vec<Entry> {
         (icons::LIST_MUSIC, "File d'attente", Act::Queue),
         (icons::DISC_3, "Lecture en cours", Act::Playing),
         (icons::USERS_ROUND, "Amis", Act::People),
+        (icons::EYE_OFF, "Session privée", Act::Private),
         (icons::MINI, "Mini-lecteur", Act::Mini),
         (icons::MAXIMIZE, "Plein écran", Act::Full),
         (icons::PLUS, "Nouvelle playlist", Act::NewPlaylist),
@@ -217,15 +220,16 @@ fn run(cx: &mut Cx, entry: Entry, play: bool) {
         Act::Shuffle => cx.send(Command::Shuffle),
         Act::Repeat => cx.send(Command::Repeat),
         Act::Like => {
-            if let Some(track) = track {
+            if let Some(track) = track.filter(|track| !track.is_local()) {
                 cx.send(Command::Save { uri: track.uri.clone(), name: track.name.clone(), saved: state.player.saved != Some(true) });
             }
         }
         Act::Radio => {
-            if let Some(track) = track.filter(|track| !track.is_episode()) {
+            if let Some(track) = track.filter(|track| !track.is_episode() && !track.is_local()) {
                 cx.send(Command::Radio(crate::tracks::radio_of(track)));
             }
         }
+        Act::Private => cx.prefer(|preferences| preferences.private = !preferences.private),
         Act::Queue => cx.asks.push(Ask::Side(Side::Queue)),
         Act::Playing => cx.asks.push(Ask::Side(Side::Playing)),
         Act::People => cx.asks.push(Ask::Side(Side::People)),

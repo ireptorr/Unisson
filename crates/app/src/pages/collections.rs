@@ -4,18 +4,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{Direction, Frame, Label, Margin, Popup, Rect, RichText, Shape, Ui, pos2, vec2};
+use eframe::egui::{CursorIcon, Direction, Frame, Label, Margin, Popup, Rect, RichText, Role, Sense, Shape, Ui, WidgetInfo, pos2, vec2};
 use unisson_core::model::{Album as AlbumData, Card, Group, Kind, Named, Page, Playlist as PlaylistData, Track};
-use unisson_core::{ArtistMore, Command, Concert, LIKED, Remote, SpotifyJamStep};
+use unisson_core::{ArtistMore, ArtistPick, Command, Concert, LIKED, Merch, Remote, SpotifyJamStep};
 
 use super::Chunks;
-use crate::cards::{action_row, big_name, card_menu, cards, page_head};
+use crate::cards::{action_row, big_name, card_menu, card_route, cards, page_head, picture, rail};
 use crate::cx::Cx;
 use crate::dialogs::Dialog;
 use crate::format::{big, count, iso_date, long_duration};
 use crate::icons;
+use crate::pictures::Size;
 use crate::side::{about, facts};
-use crate::theme::{SOFT, WELL, body, music, strong, title};
+use crate::theme::{LINE, SOFT, WELL, body, music, strong, title};
 use crate::tracks::{Change, List, Origin, ROW, Row, Table, artist_routes, list, reorder, row};
 use crate::widgets::{self, Tone, button, chip, empty, heading, heading_more, loaded, menu, menu_item, menu_separator, round_button, soft};
 
@@ -51,6 +52,10 @@ impl Saved {
 
     pub fn keep(&mut self, ui: &mut Ui, cx: &Cx, card: &Card) {
         self.ui(ui, cx, card, "Retirer de la bibliothèque", "Enregistrer");
+    }
+
+    pub fn like(&mut self, ui: &mut Ui, cx: &Cx, card: &Card) {
+        self.ui(ui, cx, card, "Retirer des titres likés", "Ajouter aux titres likés");
     }
 
     pub fn follow(&mut self, ui: &mut Ui, cx: &Cx, card: &Card) {
@@ -566,6 +571,9 @@ impl Artist {
             debug_assert_eq!(card.kind, Kind::Artist);
             artist_head(ui, cx, card, more.as_deref(), saved);
             popular_tracks(ui, cx, card, more.as_deref(), popular, all_popular);
+            if let Some(pick) = more.as_ref().and_then(|more| more.pick.as_ref()) {
+                picked(ui, cx, card, pick);
+            }
             heading(ui, "Discographie");
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -596,6 +604,19 @@ impl Artist {
                 super::concerts::tour(ui, cx, &dates, all_concerts);
             }
             if let Some(more) = &more {
+                for (salt, title, list) in [
+                    ("de-lui", "Playlists de l'artiste", &more.playlists),
+                    ("avec-lui", "Avec cet artiste", &more.featured),
+                    ("découvert", "Découvert sur", &more.discovered),
+                ] {
+                    if !list.is_empty() {
+                        heading(ui, title);
+                        cards(ui, cx, salt, list, true);
+                    }
+                }
+                if !more.merch.is_empty() {
+                    shop(ui, cx, &more.merch);
+                }
                 if !more.related.is_empty() {
                     heading(ui, "Les fans écoutent aussi");
                     cards(ui, cx, "proches", &more.related, true);
@@ -679,6 +700,45 @@ fn popular_tracks(
     if tracks.len() > POPULAR && button(ui, if *all { "Voir moins" } else { "Voir plus" }, Tone::Quiet).clicked() {
         *all = !*all;
     }
+}
+
+/// Ce que l'artiste met en avant, avec son mot s'il en a laissé un.
+fn picked(ui: &mut Ui, cx: &mut Cx, artist: &Card, pick: &ArtistPick) {
+    heading(ui, "Le choix de l'artiste");
+    let (id, space) = ui.allocate_space(vec2(ui.available_width(), 96.0));
+    let rect = space.with_max_x(space.right().min(space.left() + 560.0));
+    let open = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    open.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Ouvrir {}", pick.card.name)));
+    ui.painter().rect_filled(rect, 12, if open.hovered() { LINE } else { WELL });
+    widgets::focus_ring(ui, &open, rect, 12);
+    let art = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(80.0, 80.0));
+    picture(ui, cx, art, &pick.card, Size::Medium, 8.0);
+    let (left, width) = (art.right() + 16.0, rect.right() - art.right() - 32.0);
+    let words = if pick.comment.is_empty() { format!("Choisi par {}", artist.name) } else { pick.comment.clone() };
+    widgets::paint_line(ui, pos2(left, rect.top() + 26.0), &words, body(13.5), SOFT, width);
+    widgets::paint_line(ui, pos2(left, rect.top() + 49.0), &pick.card.name, strong(16.0), crate::theme::TEXT, width);
+    widgets::paint_line(ui, pos2(left, rect.top() + 71.0), crate::sidebar::kind_name(pick.card.kind), body(13.0), SOFT, width);
+    if open.clicked() {
+        cx.go(card_route(&pick.card));
+    }
+}
+
+/// Les articles de la boutique s'ouvrent dans le navigateur.
+fn shop(ui: &mut Ui, cx: &mut Cx, merch: &[Merch]) {
+    heading(ui, "Boutique");
+    rail(ui, "boutique", merch.len(), 52.0, |ui, index, rect| {
+        let item = &merch[index];
+        let open = ui.interact(rect, ui.scope_id().with(("article", index)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        open.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("{}, {}", item.name, item.price)));
+        let art = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
+        widgets::cover(ui, cx, art, item.image.as_deref(), Size::Medium, 8.0);
+        widgets::focus_ring(ui, &open, rect, 8);
+        widgets::paint_line(ui, pos2(art.left(), art.bottom() + 16.0), &item.name, strong(14.0), crate::theme::TEXT, art.width());
+        widgets::paint_line(ui, pos2(art.left(), art.bottom() + 36.0), &item.price, body(13.0), SOFT, art.width());
+        if open.clicked() {
+            ui.ctx().open_url(eframe::egui::OpenUrl::new_tab(&item.url));
+        }
+    });
 }
 
 /// « À propos » : la photo, les chiffres, les villes et le texte de présentation.

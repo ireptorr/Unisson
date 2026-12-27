@@ -103,6 +103,22 @@ fn playing(ui: &mut Ui, cx: &mut Cx, area: Rect) {
     };
     let lift = if note.is_some() { 9.0 } else { 0.0 };
     let name = paint_line(ui, pos2(left, y - 10.0 - lift), &track.name, strong(14.5), TEXT, width);
+    let page = match track.uri.split(':').collect::<Vec<_>>()[..] {
+        ["spotify", "track", page] => Some(Route::Song(page.to_owned())),
+        ["spotify", "episode", page] => Some(Route::Episode(page.to_owned())),
+        _ => None,
+    };
+    if let Some(page) = page {
+        let line = Rect::from_min_size(pos2(left, y - 20.0 - lift), vec2(name, 20.0));
+        let open = ui.interact(line, id.with("titre"), Sense::click()).on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+        open.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("Voir {}", track.name)));
+        if open.hovered() {
+            ui.painter().hline(line.x_range(), line.bottom() - 1.0, eframe::egui::Stroke::new(1.0, TEXT));
+        }
+        if open.clicked() {
+            cx.go(page);
+        }
+    }
     let artists = artist_routes(&track.artists, track.is_episode());
     let by = widgets::links(ui, cx, pos2(left, y + 10.0 - lift), width, 13.0, id.with("artistes"), &artists);
     if let Some(note) = note {

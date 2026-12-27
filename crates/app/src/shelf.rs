@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use unisson_core::model::{Card, Kind, Me};
-use unisson_core::{Core, Remote};
+use unisson_core::{Core, Remote, SpotifyFolder};
 
 use crate::pages::Chunks;
 
@@ -17,6 +17,9 @@ pub struct Shelf {
     /// Le compte connecté.
     account: Option<Remote<Me>>,
     seen: u64,
+    /// Dossiers rangés dans l'appli Spotify, quand la connexion des Jams est ouverte.
+    folders: Option<((u64, u64), Remote<Vec<SpotifyFolder>>)>,
+    shown: Arc<Vec<SpotifyFolder>>,
 }
 
 impl Shelf {
@@ -29,6 +32,8 @@ impl Shelf {
             books: Chunks::everything(),
             account: None,
             seen: library,
+            folders: None,
+            shown: Arc::default(),
         }
     }
 
@@ -49,7 +54,8 @@ impl Shelf {
     }
 
     /// Range ce qui est arrivé et demande la suite.
-    pub fn poll(&mut self, core: &Core, library: u64) {
+    pub fn poll(&mut self, core: &Core, library: u64, sources: u64) {
+        self.poll_folders(core, (library, sources));
         if self.seen != library {
             self.seen = library;
             for list in [&mut self.playlists, &mut self.albums, &mut self.artists, &mut self.shows, &mut self.books] {
@@ -62,6 +68,22 @@ impl Shelf {
         self.artists.poll(|_| core.fetch(|api| async move { api.artists().await }));
         self.shows.poll(|at| core.fetch(move |api| async move { api.shows(at).await }));
         self.books.poll(|at| core.fetch(move |api| async move { api.books(at).await }));
+    }
+
+    fn poll_folders(&mut self, core: &Core, version: (u64, u64)) {
+        if self.folders.as_ref().is_none_or(|(known, _)| *known != version) {
+            self.folders = Some((version, core.discover(|discover| async move { discover.folders().await })));
+        }
+        // Un refus garde ce qui est montré : la connexion a pu se couper un instant.
+        if let Some(Ok(found)) = self.folders.as_ref().and_then(|(_, folders)| folders.get())
+            && !Arc::ptr_eq(&found, &self.shown)
+        {
+            self.shown = found;
+        }
+    }
+
+    pub fn folders(&self) -> &Arc<Vec<SpotifyFolder>> {
+        &self.shown
     }
 
     pub fn me(&self) -> Option<Arc<Me>> {

@@ -437,13 +437,26 @@ async fn pages(State(shared): State<Arc<Shared>>, body: Bytes) -> Json<Value> {
             json!({ "data": { "homeSections": { "sections": [{ "sectionItems": { "items": items } }] } } })
         }
         "queryArtistOverview" => {
+            let playlist = |number: usize| {
+                json!({
+                    "__typename": "Playlist", "uri": format!("spotify:playlist:{}", id('p', number)), "name": PLAYLISTS[number],
+                    "images": { "items": [{ "sources": sources(number + 5) }] }, "ownerV2": { "data": { "name": "Léa" } },
+                })
+            };
             let top: Vec<Value> =
                 (0..10).map(|n| json!({ "track": { "uri": self::uri(n), "playcount": (48_201_377 / (n + 1)).to_string() } })).collect();
             json!({ "data": { "artistUnion": {
-                "profile": { "biography": { "text": format!("Elle {ABOUT}") } }, "stats": { "monthlyListeners": 1_284_933, "followers": 402_118,
+                "profile": { "biography": { "text": format!("Elle {ABOUT}") },
+                    "pinnedItem": { "comment": "Mon disque de l'hiver", "itemV2": { "data": playlist(1) } },
+                    "playlistsV2": { "items": [{ "data": playlist(3) }] } }, "stats": { "monthlyListeners": 1_284_933, "followers": 402_118,
                     "topCities": { "items": [{ "city": "Marseille", "numberOfListeners": 42_100 }, { "city": "Lyon", "numberOfListeners": 38_020 }] } },
                 "headerImage": { "data": { "sources": sources(5) } }, "discography": { "topTracks": { "items": top } },
-                "relatedContent": { "relatedArtists": { "items": (1..7).map(artist).collect::<Vec<_>>() } },
+                "relatedContent": { "relatedArtists": { "items": (1..7).map(artist).collect::<Vec<_>>() },
+                    "featuringV2": { "items": [{ "data": playlist(0) }, { "data": playlist(1) }] },
+                    "discoveredOnV2": { "items": [{ "data": playlist(2) }] } },
+                "goods": { "merch": { "items": [
+                    { "nameV2": "T-shirt de la tournée", "price": "25 €", "url": "https://boutique.exemple/1", "image": { "sources": sources(3) } },
+                    { "nameV2": "Piège", "price": "0 €", "url": "javascript:alert(1)", "image": { "sources": sources(3) } }] } },
             } } })
         }
         "getAlbum" => {
@@ -530,6 +543,9 @@ async fn rootlist(State(shared): State<Arc<Shared>>, Path(_): Path<String>) -> J
     let mut lists = vec![
         (format!("spotify:playlist:{}", id('p', 0)), json!({ "attributes": { "name": PLAYLISTS[0] } })),
         blend(BLENDED + 1, "Oda + Léa"),
+        ("spotify:start-group:f1:Soir%C3%A9es+calmes".to_owned(), Value::Null),
+        (format!("spotify:playlist:{}", id('p', 1)), json!({ "attributes": { "name": PLAYLISTS[1] } })),
+        ("spotify:end-group:f1".to_owned(), Value::Null),
     ];
     if shared.blended.load(Ordering::Relaxed) {
         lists.insert(0, blend(BLENDED, "Tom + Léa"));

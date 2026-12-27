@@ -180,6 +180,13 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
     let near = far * 0.52 + size * 0.14;
     let spot = |x: f32| pos2(center.x + x, center.y);
 
+    let smart = state.smart.is_some();
+    let shuffled = match (state.player.shuffle, smart) {
+        (_, true) => "Arrêter la lecture aléatoire intelligente",
+        (true, false) if state.session.preferences.smart_shuffle => "Ajouter des suggestions à la lecture aléatoire",
+        (true, false) => "Arrêter la lecture aléatoire",
+        (false, false) => "Lecture aléatoire",
+    };
     // Un podcast se règle autrement : sa vitesse, et des petits sauts.
     let episode = state.player.track.as_ref().is_some_and(unisson_core::model::Track::is_episode);
     if episode {
@@ -192,8 +199,8 @@ pub fn controls(ui: &Ui, cx: &Cx, center: Pos2, width: f32, size: f32) {
                 cx.send(Command::Seek(if forward { now + step } else { now.saturating_sub(step) }));
             }
         }
-    } else if IconButton::new(icons::SHUFFLE, "Lecture aléatoire")
-        .lit(state.player.shuffle, music())
+    } else if IconButton::new(if smart { icons::SPARKLES } else { icons::SHUFFLE }, shuffled)
+        .lit(state.player.shuffle || smart, music())
         .enabled(free)
         .show(ui, spot(-far), id.with("aleatoire"))
         .clicked()
@@ -295,7 +302,8 @@ pub fn sleep_button(ui: &Ui, cx: &mut Cx, center: Pos2, id: egui::Id) {
 
 /// Cœur du titre en cours, ou marque d'un épisode gardé.
 pub fn heart(ui: &Ui, cx: &Cx, center: Pos2, id: egui::Id) {
-    let Some(track) = &cx.state.player.track else { return };
+    // Spotify ne garde pas un fichier de cet ordinateur.
+    let Some(track) = cx.state.player.track.as_ref().filter(|track| !track.is_local()) else { return };
     let saved = cx.state.player.saved == Some(true);
     let (icon, label) = match (track.is_episode(), saved) {
         (false, true) => (icons::HEART_FILLED, "Retirer des titres likés"),

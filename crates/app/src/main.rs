@@ -7,9 +7,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, IconData, ViewportBuilder};
+use eframe::{egui_wgpu, wgpu};
 use tracing_subscriber::EnvFilter;
 use unisson_app::player_view::PlayerView;
 use unisson_app::taskbar::Taskbar;
+use unisson_app::tray::Tray;
 use unisson_app::{App, LEAST_WINDOW, USUAL_WINDOW};
 use unisson_core::{AFTER_UPDATE, Command, Config, Core, Wake, focus_running};
 
@@ -79,19 +81,35 @@ fn start_core(config: &Config, wake: Wake) -> anyhow::Result<Core> {
     }
 }
 
+/// Sans accélération, le processeur dessine : plus lent, mais il se passe d'un pilote graphique capricieux.
+fn graphics(hardware: bool) -> egui_wgpu::WgpuConfiguration {
+    let mut options = egui_wgpu::WgpuConfiguration::default();
+    if !hardware && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+        setup.native_adapter_selector = Some(Arc::new(|adapters, _| {
+            let software = |adapter: &&wgpu::Adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+            adapters.iter().find(software).or(adapters.first()).cloned().ok_or_else(|| "aucun moyen de dessiner".to_owned())
+        }));
+    }
+    options
+}
+
 fn run() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     // Le cœur démarre avant la fenêtre : il la réveillera dès qu'elle existera.
     let window = Arc::new(OnceLock::<egui::Context>::new());
     let taskbar = Arc::new(OnceLock::<Taskbar>::new());
+    let tray = Arc::new(OnceLock::<Tray>::new());
     let wake = {
-        let (window, taskbar) = (Arc::clone(&window), Arc::clone(&taskbar));
+        let (window, taskbar, tray) = (Arc::clone(&window), Arc::clone(&taskbar), Arc::clone(&tray));
         Arc::new(move || {
             if let Some(ctx) = window.get() {
                 ctx.request_repaint();
             }
             if let Some(taskbar) = taskbar.get() {
                 taskbar.refresh();
+            }
+            if let Some(tray) = tray.get() {
+                tray.refresh();
             }
         })
     };
@@ -104,7 +122,9 @@ fn run() -> anyhow::Result<()> {
     };
     start_log(&data);
 
+    let preferences = core.state().session.preferences.clone();
     let options = eframe::NativeOptions {
+        wgpu_options: graphics(preferences.hardware),
         viewport: ViewportBuilder::default()
             .with_title("Unisson")
             .with_app_id("unisson")
@@ -125,7 +145,15 @@ fn run() -> anyhow::Result<()> {
             Ok(buttons) => drop(taskbar.set(buttons)),
             Err(error) => tracing::warn!(%error, "pas de boutons dans la barre des tâches"),
         }
-        let app = App::new(&creation.egui_ctx, core);
+        let icon = Tray::open(creation, core.remote_control());
+        let mut app = App::new(&creation.egui_ctx, core);
+        match icon {
+            Ok((icon, hide)) => {
+                let _ = tray.set(icon);
+                app.hide_with(hide);
+            }
+            Err(error) => tracing::warn!(%error, "pas d'icône près de l'horloge"),
+        }
         Ok(Box::new(Window { app, _player: player.ok() }) as Box<dyn eframe::App>)
     };
     eframe::run_native("Unisson", options, Box::new(open))

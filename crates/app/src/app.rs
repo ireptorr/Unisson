@@ -17,6 +17,7 @@ use crate::format::count;
 use crate::hearts::Hearts;
 use crate::icons;
 use crate::look::Look;
+use crate::news::News;
 use crate::pages::welcome::Welcome;
 use crate::pages::{History, Route};
 use crate::people::People;
@@ -27,6 +28,7 @@ use crate::sidebar::{self, Sidebar};
 use crate::stage::{self, Stage};
 use crate::theme::{self, GROUND, ON_MUSIC, PEOPLE, RAISED, SOFT, TEXT, body, music, strong};
 use crate::transport::Tint;
+use crate::tray::Hide;
 use crate::widgets::{self, IconButton, menu, menu_item};
 
 const TOP: f32 = 64.0;
@@ -66,9 +68,14 @@ pub struct App {
     started: bool,
     /// L'application s'arrête pour de bon, même si la fermer la réduit d'habitude.
     leaving: bool,
+    /// L'icône près de l'horloge, là où il y en a une.
+    tray: Option<Hide>,
+    /// Images dessinées avant de se cacher au démarrage : eframe montre la fenêtre après la première.
+    hide_in: Option<u8>,
     welcome: Welcome,
     dialog: Option<Dialog>,
     seen: Seen,
+    news: News,
 }
 
 /// Ce qui a déjà été signalé au système.
@@ -110,9 +117,24 @@ impl App {
             window: None,
             started: false,
             leaving: false,
+            tray: None,
+            hide_in: None,
             welcome: Welcome::default(),
             dialog: None,
             seen: Seen::default(),
+            news: News::default(),
+        }
+    }
+
+    pub fn hide_with(&mut self, tray: Hide) {
+        self.tray = Some(tray);
+    }
+
+    /// Ne laisse que l'icône près de l'horloge, ou réduit la fenêtre s'il n'y en a pas.
+    fn put_away(&self, ctx: &Context) {
+        match &self.tray {
+            Some(tray) => tray.now(),
+            None => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
         }
     }
 
@@ -143,9 +165,10 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
+        self.leaving |= self.tray.as_ref().is_some_and(Hide::leaving);
         if state.session.preferences.close_minimizes && !self.leaving && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            self.put_away(ctx);
         }
     }
 
@@ -185,8 +208,15 @@ impl App {
         if !std::mem::replace(&mut self.started, true) {
             restore_size(&ctx);
             if preferences.start_minimized && logged_in(&state) {
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                self.hide_in = Some(2);
             }
+        }
+        if let Some(left) = self.hide_in {
+            self.hide_in = left.checked_sub(1);
+            if self.hide_in.is_none() {
+                self.put_away(&ctx);
+            }
+            ctx.request_repaint();
         }
         let zoom = preferences.zoom.clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1]);
         if (ctx.zoom_factor() - zoom).abs() > 0.001 {
@@ -203,7 +233,7 @@ impl App {
         }
         let mut shelf = self.shelf.take().unwrap_or_else(|| Shelf::new(state.library));
         if logged_in {
-            shelf.poll(&self.core, state.library);
+            shelf.poll(&self.core, state.library, state.sources);
         }
         let mut hearts = std::mem::take(&mut self.hearts);
         if std::mem::replace(&mut self.seen.refusals, state.refusals) != state.refusals {
@@ -229,6 +259,7 @@ impl App {
 
         crate::update::announce(&cx, &mut self.seen.update);
         if logged_in {
+            self.news.poll(&ctx, &cx);
             let history = self.history.get_or_insert_with(|| History::new(&cx));
             if let Some(duplicates) = &state.duplicates
                 && self.seen.duplicates.as_ref().is_none_or(|seen| !Arc::ptr_eq(seen, duplicates))
@@ -514,6 +545,14 @@ fn top_bar(ui: &mut Ui, cx: &mut Cx, history: &mut History) {
     if IconButton::new(icons::BELL, "Quoi de neuf").size(20.0).lit(news, music()).show(ui, pos2(x, y), id.with("nouveautés")).clicked() {
         cx.go(Route::Releases);
     }
+    let fresh = cx.state.session.preferences.new_releases;
+    if news && fresh > 0 {
+        cx.prefer(|preferences| preferences.new_releases = 0);
+    } else if fresh > 0 {
+        let dot = pos2(x + 9.0, y - 9.0);
+        ui.painter().circle_filled(dot, 8.0, music());
+        ui.painter().text(dot, Align2::CENTER_CENTER, fresh.min(9), strong(10.5), ON_MUSIC);
+    }
     x -= 24.0;
     x -= crate::update::restart_button(ui, cx, x, y);
 
@@ -550,6 +589,11 @@ fn account(ui: &mut Ui, cx: &mut Cx, center: Pos2, id: Id) {
     let (name, image) = me.as_ref().map_or(("", None), |me| (me.name.as_str(), me.image.as_deref()));
     widgets::portrait(ui, cx, Rect::from_center_size(center, vec2(32.0, 32.0)), image, name, Size::Small);
     widgets::focus_ring(ui, &response, rect, 20);
+    if cx.state.session.preferences.private {
+        let dot = center + vec2(13.0, 13.0);
+        ui.painter().circle_filled(dot, 9.0, music());
+        widgets::paint_icon(ui, dot, icons::EYE_OFF, 11.0, ON_MUSIC);
+    }
     menu(Popup::menu(&response), |ui| {
         if !name.is_empty() {
             let (_, line) = ui.allocate_space(vec2(ui.available_width(), 30.0));
@@ -565,6 +609,10 @@ fn account(ui: &mut Ui, cx: &mut Cx, center: Pos2, id: Id) {
             }
         }
         widgets::menu_separator(ui);
+        let private = cx.state.session.preferences.private;
+        if menu_item(ui, if private { icons::CHECK } else { icons::EYE_OFF }, "Session privée", false) {
+            cx.prefer(|preferences| preferences.private = !private);
+        }
         if menu_item(ui, icons::MINI, "Mini-lecteur", false) {
             cx.asks.push(Ask::Mode(Mode::Mini));
         }

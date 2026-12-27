@@ -4,6 +4,7 @@ use eframe::egui::Ui;
 use unisson_core::model::{Card, Kind};
 use unisson_core::{ChatTarget, Command, Remote, SpotifyFriends, SpotifyProfile};
 
+use super::collections::Saved;
 use crate::cards::{cards, page_head};
 use crate::cx::{Ask, Cx};
 use crate::format::count;
@@ -12,15 +13,16 @@ use crate::widgets::{Tone, button, empty, heading, loaded, soft};
 pub struct Person {
     id: String,
     data: Remote<SpotifyProfile>,
+    saved: Saved,
 }
 
 impl Person {
     pub fn new(cx: &Cx, id: &str) -> Self {
-        Self { id: id.to_owned(), data: cx.core.spotify_profile(id) }
+        Self { id: id.to_owned(), data: cx.core.spotify_profile(id), saved: Saved::new(cx, format!("spotify:user:{id}")) }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let Self { id, data } = self;
+        let Self { id, data, saved } = self;
         let retry = loaded(ui, data, |ui, profile| {
             let head = Card {
                 // Comme un artiste, une personne a un portrait rond.
@@ -54,6 +56,7 @@ impl Person {
                     {
                         cx.send(Command::PlayUri(friend.track_uri.clone()));
                     }
+                    saved.follow(ui, cx, &head);
                     if button(ui, "Écrire", Tone::Quiet).clicked() {
                         cx.asks.push(Ask::Chat(Some(ChatTarget::Person(id.clone()))));
                     }

@@ -103,7 +103,7 @@ impl Updater {
     }
 
     /// À appeler dans le moteur d'exécution du cœur.
-    pub fn start(updates: Option<Updates>, wake: Wake) -> Self {
+    pub fn start(updates: Option<Updates>, proxy: Option<String>, wake: Wake) -> Self {
         let (steps, step) = watch::channel(if updates.is_some() { Update::Looking } else { Update::Off });
         let look = Arc::new(Notify::new());
         let program = updates.as_ref().map(|updates| updates.program.clone());
@@ -112,13 +112,13 @@ impl Updater {
                 steps.send_replace(step);
                 wake();
             };
-            tokio::spawn(run(updates, show, Arc::clone(&look)));
+            tokio::spawn(run(updates, proxy, show, Arc::clone(&look)));
         }
         Self { step, look, program }
     }
 }
 
-async fn run(updates: Updates, show: impl Fn(Update), look: Arc<Notify>) {
+async fn run(updates: Updates, proxy: Option<String>, show: impl Fn(Update), look: Arc<Notify>) {
     let program = updates.program.clone();
     let _ = tokio::task::spawn_blocking(move || clean(&program)).await;
     let mut installed = updates.installed.clone();
@@ -128,7 +128,7 @@ async fn run(updates: Updates, show: impl Fn(Update), look: Arc<Notify>) {
         if before == Update::Latest {
             show(Update::Looking);
         }
-        match renew(&updates, &installed, &show).await {
+        match renew(&updates, proxy.as_deref(), &installed, &show).await {
             Ok(Some(version)) => {
                 tracing::info!(version, "mise à jour installée");
                 show(Update::Ready(version.clone()));
@@ -145,9 +145,9 @@ async fn run(updates: Updates, show: impl Fn(Update), look: Arc<Notify>) {
 }
 
 /// Installe la version publiée si elle est plus récente, et rend son numéro.
-async fn renew(updates: &Updates, installed: &str, show: &impl Fn(Update)) -> anyhow::Result<Option<String>> {
+async fn renew(updates: &Updates, proxy: Option<&str>, installed: &str, show: &impl Fn(Update)) -> anyhow::Result<Option<String>> {
     // À part du reste du cœur : GitHub redirige vers son stockage.
-    let http = reqwest::Client::builder()
+    let http = crate::network::through(reqwest::Client::builder(), proxy)
         .https_only(updates.releases.starts_with("https://"))
         .redirect(Policy::limited(5))
         .connect_timeout(Duration::from_secs(20))

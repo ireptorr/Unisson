@@ -1,8 +1,9 @@
 use eframe::egui::{Align, CursorIcon, Label, Layout, OpenUrl, Rect, RichText, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
-use unisson_core::{Accent, Command, LibrarySort, LibraryView, LinkStatus, PlayerStatus, StartPage};
+use unisson_core::{Accent, Command, LibrarySort, LibraryView, LinkStatus, PlayerStatus, Remote, StartPage};
 use unisson_protocol::ClientMessage;
 
 use super::Route;
+use super::files::FolderPicker;
 use crate::cx::Cx;
 use crate::dialogs::Dialog;
 use crate::format::{count, plain};
@@ -19,6 +20,11 @@ pub struct Settings {
     advanced: bool,
     sound: SoundSettings,
     search: String,
+    folders: FolderPicker,
+    proxy: String,
+    /// Taille du cache, mesurée une fois par visite.
+    cache: Remote<u64>,
+    emptied: bool,
 }
 
 /// Champ du Client ID, commun à l'accueil et aux réglages.
@@ -107,7 +113,7 @@ impl Lines<'_> {
         });
     }
 
-    fn action(&self, ui: &mut Ui, name: &str, detail: &str, text: &str, tone: Tone) -> bool {
+    pub fn action(&self, ui: &mut Ui, name: &str, detail: &str, text: &str, tone: Tone) -> bool {
         let mut clicked = false;
         self.line(ui, name, detail, |ui| clicked = button(ui, text, tone).clicked());
         clicked
@@ -126,6 +132,10 @@ impl Settings {
             advanced: false,
             sound: SoundSettings::default(),
             search: String::new(),
+            folders: FolderPicker::default(),
+            proxy: cx.state.session.preferences.proxy.clone().unwrap_or_default(),
+            cache: cx.core.cache_size(),
+            emptied: false,
         }
     }
 
@@ -139,8 +149,10 @@ impl Settings {
         playing(ui, cx, &lines);
         display(ui, cx, &lines);
         library(ui, cx, &lines);
+        super::files::settings(ui, cx, &lines, &mut self.folders);
         listening(ui, cx, &lines);
         application(ui, cx, &lines);
+        self.machine(ui, cx, &lines);
         if !words.is_empty() {
             return;
         }
@@ -177,6 +189,44 @@ impl Settings {
         if self.advanced {
             self.advanced(ui, cx);
         }
+    }
+
+    /// Stockage, réseau et carte graphique. Tout s'y applique au lancement.
+    fn machine(&mut self, ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
+        let now = cx.state.session.preferences.clone();
+        lines.heading(ui, "Stockage et compatibilité");
+        let size = self.cache.get().and_then(Result::ok).map_or_else(String::new, |bytes| format!("{} Mo. ", bytes.div_ceil(1_000_000)));
+        let detail = if self.emptied {
+            "Le cache sera vidé au prochain lancement.".to_owned()
+        } else {
+            format!("{size}Ce que le lecteur garde pour aller plus vite. Le vider ne retire rien de ta bibliothèque.")
+        };
+        if lines.action(ui, "Cache", &detail, "Vider", Tone::Quiet) {
+            self.emptied = cx.core.empty_cache();
+        }
+        lines.switch(
+            ui,
+            "Accélération matérielle",
+            "La carte graphique dessine la fenêtre. Éteins-la seulement si l'affichage a des défauts. Au prochain lancement.",
+            now.hardware,
+            || cx.prefer(|preferences| preferences.hardware = !now.hardware),
+        );
+        lines.line(ui, "Serveur mandataire", "Vide, Unisson suit celui de Windows. Au prochain lancement.", |ui| {
+            let changed = self.proxy.trim() != now.proxy.as_deref().unwrap_or_default();
+            let saved = changed && button(ui, "Garder", Tone::Main).clicked();
+            let width = if changed { 150.0 } else { 240.0 };
+            let (_, entered) = text_field(ui, &mut self.proxy, "Serveur mandataire", "http://hôte:port", width);
+            if (saved || entered) && changed {
+                let wanted = Some(self.proxy.trim()).filter(|text| !text.is_empty());
+                let clean = wanted.and_then(unisson_core::clean_proxy);
+                if wanted.is_some() && clean.is_none() {
+                    cx.send(Command::Notify("Cette adresse n'est pas celle d'un serveur mandataire.".to_owned()));
+                } else {
+                    self.proxy = clean.clone().unwrap_or_default();
+                    cx.prefer(|preferences| preferences.proxy = clean);
+                }
+            }
+        });
     }
 
     fn advanced(&mut self, ui: &mut Ui, cx: &Cx) {
@@ -265,6 +315,13 @@ fn playing(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
         now.autoplay,
         || cx.prefer(|preferences| preferences.autoplay = !now.autoplay),
     );
+    lines.switch(
+        ui,
+        "Lecture aléatoire intelligente",
+        "Un second clic sur le bouton aléatoire glisse des suggestions dans ta playlist.",
+        now.smart_shuffle,
+        || cx.prefer(|preferences| preferences.smart_shuffle = !now.smart_shuffle),
+    );
     lines.switch(ui, "Autoriser les titres explicites", "Éteint, ils sont grisés et sautés.", !now.hide_explicit, || {
         cx.prefer(|preferences| preferences.hide_explicit = !now.hide_explicit)
     });
@@ -289,6 +346,13 @@ fn playing(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
         now.canvas,
         || cx.prefer(|preferences| preferences.canvas = !now.canvas),
     );
+    for hidden in &now.hidden {
+        let what =
+            if hidden.uri.contains(":artist:") { "Artiste que tu ne veux plus entendre." } else { "Titre que tu ne veux plus entendre." };
+        if lines.action(ui, &hidden.name, what, "Rejouer", Tone::Quiet) {
+            cx.prefer(|preferences| preferences.toggle_hidden(&hidden.uri, &hidden.name));
+        }
+    }
     lines.switch(ui, "Voix du DJ", "Elle présente les titres qu'il choisit, par-dessus la musique.", now.dj_voice, || {
         cx.prefer(|preferences| preferences.dj_voice = !now.dj_voice);
     });
@@ -361,6 +425,13 @@ fn listening(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
     lines.heading(ui, "Suggestions, historique et partage");
     lines.switch(
         ui,
+        "Session privée",
+        "Ce que tu écoutes ne va ni dans ton historique, ni sur Discord, ni chez tes amis par code. Elle s'arrête quand tu fermes Unisson.",
+        now.private,
+        || cx.prefer(|preferences| preferences.private = !now.private),
+    );
+    lines.switch(
+        ui,
         "Suggestions libres",
         "Tendances, artistes proches et présentations viennent de bases publiques. Elles ne reçoivent que des noms d'artistes et de titres, jamais ton compte.",
         now.discover,
@@ -409,12 +480,23 @@ fn application(ui: &mut Ui, cx: &mut Cx, lines: &Lines) {
             }
         });
     }
-    lines.switch(ui, "Ouvrir la fenêtre réduite", "Unisson démarre dans la barre des tâches.", now.start_minimized, || {
+    lines.switch(ui, "Ouvrir la fenêtre réduite", "Unisson démarre près de l'horloge, sans fenêtre.", now.start_minimized, || {
         cx.prefer(|preferences| preferences.start_minimized = !now.start_minimized)
     });
-    lines.switch(ui, "Fermer la fenêtre la réduit", "La musique continue au lieu de s'arrêter.", now.close_minimizes, || {
-        cx.prefer(|preferences| preferences.close_minimizes = !now.close_minimizes)
-    });
+    lines.switch(
+        ui,
+        "Fermer la fenêtre la réduit",
+        "La musique continue, et l'icône près de l'horloge la rouvre.",
+        now.close_minimizes,
+        || cx.prefer(|preferences| preferences.close_minimizes = !now.close_minimizes),
+    );
+    lines.switch(
+        ui,
+        "Prévenir des nouvelles sorties",
+        "Une fois par jour, Unisson regarde si tes artistes ont sorti quelque chose. La cloche le signale.",
+        now.announce_releases,
+        || cx.prefer(|preferences| preferences.announce_releases = !now.announce_releases),
+    );
     if lines.action(ui, "Raccourcis clavier", "Tous ceux de Spotify, et quelques autres.", "Voir", Tone::Quiet) {
         cx.open(Dialog::Shortcuts);
     }

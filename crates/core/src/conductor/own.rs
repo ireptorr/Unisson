@@ -66,9 +66,15 @@ impl Conductor {
         }
     }
 
+    /// Les titres d'une liste lancée par son seul nom, quand c'est celle des fichiers : Spotify ne la connaît pas.
+    pub(super) fn known_list(&self, tracks: Arc<[Track]>, context: Option<&str>) -> Arc<[Track]> {
+        if tracks.is_empty() && context == Some(FILES) { self.files.all() } else { tracks }
+    }
+
     /// Oublie la liste d'Unisson, et ce que Spotify gardait en réserve derrière un fichier.
     pub(super) fn forget_own(&mut self) {
         self.own = None;
+        self.state.driven = false;
         self.aside = false;
         self.mixing = false;
         self.state.smart = None;
@@ -175,6 +181,7 @@ impl Conductor {
     /// Ce que le lecteur ignore d'une liste déroulée par Unisson.
     pub(super) fn show_own(&mut self) {
         let Some(own) = &self.own else { return };
+        self.state.driven = true;
         let player = &mut self.state.player;
         player.context.clone_from(&own.context);
         (player.shuffle, player.repeat) = (own.shuffle, own.repeat);

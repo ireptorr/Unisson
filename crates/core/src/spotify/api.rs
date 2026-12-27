@@ -426,6 +426,12 @@ impl Api {
         item.track().ok_or(Error::NotFound)
     }
 
+    /// Un épisode avec son texte et l'endroit où l'écoute s'est arrêtée.
+    pub async fn whole_episode(&self, id: &str) -> Result<Episode> {
+        let item: raw::Item = self.get(&format!("/v1/episodes/{}", checked(id)?), &[], MINUTE).await?;
+        item.episode().ok_or(Error::NotFound)
+    }
+
     pub async fn album(&self, id: &str) -> Result<Album> {
         let mut album: raw::Album = self.get(&format!("/v1/albums/{}", checked(id)?), &[], CATALOG).await?;
         let mut offset = 0;

@@ -52,6 +52,8 @@ pub struct State {
     pub files: u64,
     /// Une lecture des dossiers est en cours.
     pub scanning: bool,
+    /// C'est Unisson qui déroule la liste en cours, pas Spotify : sa suite est dans `plan`.
+    pub driven: bool,
     /// Lecture aléatoire intelligente : les titres que Spotify a glissés dans la liste.
     pub smart: Option<Arc<HashSet<String>>>,
     /// Augmente à chaque écoute gardée.

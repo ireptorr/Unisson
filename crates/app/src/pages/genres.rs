@@ -61,6 +61,26 @@ const ALL: [Entry; 32] = [
     entry("Années 2000", "year:2000-2009", "années 2000", false, (92, 106, 176)),
 ];
 
+/// Les genres que ce texte désigne, au-dessus des résultats.
+pub fn named(ui: &mut Ui, cx: &mut Cx, text: &str) {
+    let wanted = crate::format::plain(text.trim());
+    if wanted.chars().count() < 3 {
+        return;
+    }
+    let found: Vec<usize> = (0..ALL.len()).filter(|index| crate::format::plain(ALL[*index].name).starts_with(&wanted)).collect();
+    if found.is_empty() {
+        return;
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        for index in found {
+            if widgets::pill(ui, crate::icons::COMPASS, &format!("Genre : {}", ALL[index].name)).clicked() {
+                cx.go(Route::Genre(index));
+            }
+        }
+    });
+}
+
 /// Cases colorées de toutes les entrées.
 pub fn tiles(ui: &mut Ui, cx: &mut Cx) {
     const GAP: f32 = 14.0;

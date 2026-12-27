@@ -22,10 +22,18 @@ mod view {
 
     impl PlayerView {
         pub fn open(window: &CreationContext, core: &Core, data: &std::path::Path) -> anyhow::Result<Self> {
-            let mut context = WebContext::new(Some(data.join("lecteur")));
+            let mut context = WebContext::new(Some(data.join(unisson_core::PLAYER_DATA)));
+            let preferences = &core.state().session.preferences;
+            let mut arguments = ARGUMENTS.to_owned();
+            if let Some(proxy) = preferences.proxy.as_deref().and_then(unisson_core::clean_proxy) {
+                arguments.push_str(&format!(" --proxy-server={proxy}"));
+            }
+            if !preferences.hardware {
+                arguments.push_str(" --disable-gpu");
+            }
             let origin = core.player_page().to_owned();
             let view = WebViewBuilder::new_with_web_context(&mut context)
-                .with_additional_browser_args(ARGUMENTS)
+                .with_additional_browser_args(arguments)
                 // La clé n'est donnée qu'à notre page, jamais au cadre de Spotify.
                 .with_initialization_script_for_main_only(format!("window.unissonKey = '{}';", core.player_key()), true)
                 // Le traitement du son va dans tous les cadres, et ne s'active que dans celui du lecteur.

@@ -78,6 +78,29 @@ pub struct ArtistMore {
     pub related: Vec<Card>,
     /// Villes où il est le plus écouté.
     pub cities: Vec<(String, u64)>,
+    /// Ce que l'artiste a choisi de mettre en avant.
+    pub pick: Option<ArtistPick>,
+    /// Les playlists de l'artiste.
+    pub playlists: Vec<Card>,
+    /// Playlists où il se trouve et où on le découvre.
+    pub featured: Vec<Card>,
+    pub discovered: Vec<Card>,
+    pub merch: Vec<Merch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistPick {
+    pub comment: String,
+    pub card: Card,
+}
+
+/// Un article de la boutique de l'artiste, vendu hors de Spotify.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Merch {
+    pub name: String,
+    pub price: String,
+    pub url: String,
+    pub image: Option<String>,
 }
 
 /// « Interprétation », et ceux qui l'ont faite.
@@ -326,6 +349,11 @@ impl Discover {
             cities: list(artist.pointer("/stats/topCities/items"))
                 .filter_map(|city| Some((city.get("city")?.as_str()?.to_owned(), number(city.get("numberOfListeners")?)?)))
                 .collect(),
+            pick: pick(artist.pointer("/profile/pinnedItem")),
+            playlists: data_cards(artist.pointer("/profile/playlistsV2/items")),
+            featured: data_cards(artist.pointer("/relatedContent/featuringV2/items")),
+            discovered: data_cards(artist.pointer("/relatedContent/discoveredOnV2/items")),
+            merch: list(artist.pointer("/goods/merch/items")).filter_map(merch).collect(),
         })
     }
 
@@ -694,34 +722,53 @@ fn card(uri: &str, name: &str, detail: String, image: Option<String>) -> Option<
 fn section_cards(page: &Value) -> Vec<Card> {
     let mut seen = HashSet::new();
     let items = list(page.pointer("/data/homeSections/sections")).flat_map(|section| list(section.pointer("/sectionItems/items")));
-    items
-        .filter_map(|item| {
-            let data = item.pointer("/content/data")?;
-            let uri = data.get("uri")?.as_str()?;
-            let name = data.get("name").or_else(|| data.pointer("/profile/name"))?.as_str()?;
-            let artists = || {
-                list(data.pointer("/artists/items"))
-                    .filter_map(|artist| artist.pointer("/profile/name")?.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let (detail, image) = match data.get("__typename").and_then(Value::as_str)? {
-                "Playlist" => {
-                    let about = data.get("description").and_then(Value::as_str).map(plain).filter(|text| !text.is_empty());
-                    let owner = || data.pointer("/ownerV2/data/name").and_then(Value::as_str).unwrap_or("Spotify").to_owned();
-                    (about.unwrap_or_else(owner), image(data.pointer("/images/items/0/sources")))
-                }
-                "Album" => (artists(), image(data.pointer("/coverArt/sources"))),
-                "Artist" => ("Artiste".to_owned(), image(data.pointer("/visuals/avatarImage/sources"))),
-                "Podcast" => {
-                    let by = data.pointer("/publisher/name").and_then(Value::as_str).unwrap_or("Podcast");
-                    (by.to_owned(), image(data.pointer("/coverArt/sources")))
-                }
-                _ => return None,
-            };
-            card(uri, name, detail, image).filter(|card| seen.insert(card.uri.clone()))
-        })
-        .collect()
+    items.filter_map(|item| data_card(item.pointer("/content/data")?)).filter(|card| seen.insert(card.uri.clone())).collect()
+}
+
+fn data_cards(items: Option<&Value>) -> Vec<Card> {
+    list(items).filter_map(|item| data_card(item.get("data")?)).collect()
+}
+
+/// Une carte telle que les pages de Spotify les décrivent presque toutes.
+fn data_card(data: &Value) -> Option<Card> {
+    let uri = data.get("uri")?.as_str()?;
+    let name = data.get("name").or_else(|| data.pointer("/profile/name"))?.as_str()?;
+    let artists = || {
+        list(data.pointer("/artists/items")).filter_map(|artist| artist.pointer("/profile/name")?.as_str()).collect::<Vec<_>>().join(", ")
+    };
+    let (detail, image) = match data.get("__typename").and_then(Value::as_str)? {
+        "Playlist" => {
+            let about = data.get("description").and_then(Value::as_str).map(plain).filter(|text| !text.is_empty());
+            let owner = || data.pointer("/ownerV2/data/name").and_then(Value::as_str).unwrap_or("Spotify").to_owned();
+            (about.unwrap_or_else(owner), image(data.pointer("/images/items/0/sources")))
+        }
+        "Album" => (artists(), image(data.pointer("/coverArt/sources"))),
+        "Artist" => ("Artiste".to_owned(), image(data.pointer("/visuals/avatarImage/sources"))),
+        "Podcast" => {
+            let by = data.pointer("/publisher/name").and_then(Value::as_str).unwrap_or("Podcast");
+            (by.to_owned(), image(data.pointer("/coverArt/sources")))
+        }
+        _ => return None,
+    };
+    card(uri, name, detail, image)
+}
+
+fn pick(item: Option<&Value>) -> Option<ArtistPick> {
+    let item = item?;
+    let card = data_card(item.pointer("/itemV2/data").or_else(|| item.get("item"))?)?;
+    Some(ArtistPick { comment: item.get("comment").and_then(Value::as_str).map(plain).unwrap_or_default(), card })
+}
+
+/// La boutique est ailleurs : seule une adresse chiffrée s'ouvre dans le navigateur.
+fn merch(item: &Value) -> Option<Merch> {
+    let words = |name: &str| item.get(name).and_then(Value::as_str).map(plain).unwrap_or_default();
+    let url = item.get("url")?.as_str().filter(|url| url.starts_with("https://"))?.to_owned();
+    Some(Merch { name: words("nameV2"), price: words("price"), url, image: image(item.pointer("/image/sources")) }).map(|mut merch| {
+        if merch.name.is_empty() {
+            merch.name = words("name");
+        }
+        merch
+    })
 }
 
 fn artist_cards(items: Option<&Value>) -> Vec<Card> {

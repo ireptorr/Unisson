@@ -29,6 +29,16 @@ pub struct Show {
     episodes: Chunks<Episode>,
     saved: Saved,
     unfolded: bool,
+    only: Only,
+    oldest: bool,
+}
+
+/// Épisodes à montrer.
+#[derive(Clone, Copy, PartialEq)]
+enum Only {
+    All,
+    Unplayed,
+    Started,
 }
 
 impl Show {
@@ -43,11 +53,13 @@ impl Show {
             // Pour la bibliothèque, un livre audio est rangé avec les podcasts.
             saved: Saved::new(cx, format!("spotify:{}:{id}", if book { "audiobook" } else { "show" })),
             unfolded: false,
+            only: Only::All,
+            oldest: false,
         }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let Self { data, episodes: list, saved, unfolded, kind, .. } = self;
+        let Self { data, episodes: list, saved, unfolded, kind, only, oldest, .. } = self;
         let book = *kind == Kind::Book;
         let retry = loaded(ui, data, |ui, show| {
             let card = &show.card;
@@ -92,7 +104,26 @@ impl Show {
                 core.fetch(move |api| async move { api.episodes(&card, at).await })
             };
             if list.show(ui, load) {
-                episodes(ui, cx, "épisodes", &list.items, Some(card));
+                if !book {
+                    sorting(ui, only, oldest);
+                }
+                if *only != Only::All || *oldest {
+                    // Trier demande de tout avoir : le reste ne se charge que dans ce cas.
+                    list.load_everything();
+                }
+                let wanted = |episode: &&Episode| match only {
+                    Only::All => true,
+                    Only::Unplayed => !episode.finished,
+                    Only::Started => !episode.finished && episode.position_ms > 0,
+                };
+                let mut shown: Vec<Episode> = list.items.iter().filter(wanted).cloned().collect();
+                if *oldest {
+                    shown.reverse();
+                }
+                if shown.is_empty() && list.complete() && *only != Only::All {
+                    empty(ui, "Aucun épisode ici", "Regarde dans « Tous ».");
+                }
+                episodes(ui, cx, "épisodes", &shown, Some(card));
                 list.more(ui, load);
             }
         });
@@ -102,7 +133,22 @@ impl Show {
     }
 }
 
-fn play(cx: &Cx, episode: &Episode, context: Option<&str>) {
+fn sorting(ui: &mut Ui, only: &mut Only, oldest: &mut bool) {
+    ui.horizontal(|ui| {
+        for (choice, text) in [(Only::All, "Tous"), (Only::Unplayed, "Non écoutés"), (Only::Started, "En cours")] {
+            if widgets::chip(ui, text, *only == choice).clicked() {
+                *only = choice;
+            }
+        }
+        ui.add_space(10.0);
+        if widgets::chip(ui, "Du plus ancien au plus récent", *oldest).clicked() {
+            *oldest = !*oldest;
+        }
+    });
+    ui.add_space(8.0);
+}
+
+pub fn play(cx: &Cx, episode: &Episode, context: Option<&str>) {
     let track = &episode.track;
     // Un épisode seul se lit dans son podcast : la suite s'enchaîne.
     let show = track.album.as_ref().and_then(|show| show.id.as_ref()).map(|id| format!("spotify:show:{id}"));
@@ -148,6 +194,14 @@ fn row(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, episode: &Episode, show: Op
     let left = art.right() + 18.0;
     let width = frame.right() - left - 52.0;
     widgets::paint_line(ui, pos2(left, frame.top() + 18.0), &track.name, strong(15.0), if current { music() } else { TEXT }, width);
+    if let Some(page) = track.uri.strip_prefix("spotify:episode:") {
+        let open = Rect::from_min_size(pos2(left, frame.top() + 8.0), vec2(width, 58.0));
+        let open = ui.interact(open, id.with("page"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        open.widget_info(|| WidgetInfo::labeled(Role::Link, true, format!("Voir {}", track.name)));
+        if open.clicked() {
+            cx.go(super::Route::Episode(page.to_owned()));
+        }
+    }
     let words = widgets::rows(ui, &episode.about, body(13.0), SOFT, width, 2);
     ui.painter().galley(pos2(left, frame.top() + 31.0), words, SOFT);
 

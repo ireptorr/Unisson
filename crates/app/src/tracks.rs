@@ -114,6 +114,30 @@ pub fn share_menu(ui: &mut Ui, cx: &mut Cx, uri: &str, words: &str) {
     });
 }
 
+/// « Ne plus jouer », ou l'inverse : le titre ou l'artiste est alors grisé et sauté partout.
+pub fn hide_entry(ui: &mut Ui, cx: &Cx, uri: &str, name: &str, what: &str) {
+    let hidden = cx.state.session.preferences.hides(uri);
+    let (icon, text) = if hidden { (icons::EYE, format!("Rejouer {what}")) } else { (icons::EYE_OFF, format!("Ne plus jouer {what}")) };
+    if menu_item(ui, icon, &text, false) {
+        cx.prefer(|preferences| preferences.toggle_hidden(uri, name));
+        let done = if hidden { format!("« {name} » pourra de nouveau passer.") } else { format!("« {name} » ne passera plus.") };
+        cx.send(Command::Notify(done));
+    }
+}
+
+/// Vrai si l'utilisateur ne veut plus entendre ce titre, ou l'un de ses artistes.
+pub fn hidden(cx: &Cx, track: &Track) -> bool {
+    let hidden = &cx.state.session.preferences.hidden;
+    !hidden.is_empty()
+        && hidden.iter().any(|hidden| {
+            hidden.uri == track.uri
+                || track
+                    .artists
+                    .iter()
+                    .any(|artist| artist.id.is_some() && hidden.uri.strip_prefix("spotify:artist:") == artist.id.as_deref())
+        })
+}
+
 pub fn track_menu(ui: &mut Ui, cx: &mut Cx, track: &Track) {
     tracks_menu(ui, cx, std::slice::from_ref(track), Origin::Elsewhere);
 }
@@ -121,6 +145,8 @@ pub fn track_menu(ui: &mut Ui, cx: &mut Cx, track: &Track) {
 pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -> Option<Change> {
     let first = tracks.first()?;
     let single = tracks.len() == 1;
+    // Spotify ne connaît pas les fichiers de cet ordinateur : ni cœur, ni playlist, ni page.
+    let local = tracks.iter().any(Track::is_local);
     let uris = || tracks.iter().map(|track| track.uri.clone()).collect::<Vec<_>>();
     let mut change = None;
     if !single {
@@ -147,7 +173,7 @@ pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -
     if menu_item(ui, icons::LIST_PLUS, label, false) {
         cx.send(Command::EnqueueAll(Arc::from(tracks)));
     }
-    if single && !in_jam && !in_spotify_jam && !first.is_episode() {
+    if single && !local && !in_jam && !in_spotify_jam && !first.is_episode() {
         if menu_item(ui, icons::HEADPHONES, "Lancer un Jam", false) {
             // Sans la connexion des Jams, la page explique comment l'activer.
             if cx.state.spotify_jam.step == SpotifyJamStep::Ready {
@@ -163,18 +189,18 @@ pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -
             cx.go(Route::Jam);
         }
     }
-    if menu_item(ui, icons::PLUS, "Ajouter à une playlist", false) {
+    if !local && menu_item(ui, icons::PLUS, "Ajouter à une playlist", false) {
         let dialog = Dialog::pick_playlist(cx, Arc::from(tracks));
         cx.open(dialog);
     }
-    let saved = origin == Origin::Liked || (single && liked(ui, cx, &first.uri) == Some(true));
+    let saved = origin == Origin::Liked || (single && !local && liked(ui, cx, &first.uri) == Some(true));
     let (icon, label) = match (saved, first.is_episode()) {
         (true, false) => (icons::HEART_FILLED, "Retirer des titres likés"),
         (false, false) => (icons::HEART, "Ajouter aux titres likés"),
         (true, true) => (icons::CIRCLE_CHECK, "Retirer des épisodes gardés"),
         (false, true) => (icons::CIRCLE_CHECK, "Garder l'épisode"),
     };
-    if menu_item(ui, icon, label, false) {
+    if !local && menu_item(ui, icon, label, false) {
         if single {
             cx.send(Command::Save { uri: first.uri.clone(), name: first.name.clone(), saved: !saved });
         } else {
@@ -193,14 +219,20 @@ pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -
     if !single {
         return change;
     }
+    if !first.is_episode() {
+        hide_entry(ui, cx, &first.uri, &first.name, "ce titre");
+    }
+    if local {
+        if menu_item(ui, icons::FILE_TEXT, "Copier le nom", false) {
+            cx.copy(ui.ctx(), &format!("{} · {}", first.name, first.artist_names()), "Nom copié.");
+        }
+        return change;
+    }
     if cx.state.social.status == LinkStatus::Online && shareable(first).is_some() && menu_item(ui, icons::SEND, "Envoyer à un ami", false)
     {
         cx.open(Dialog::PickFriend(Purpose::Share(first.clone())));
     }
-    if cx.state.spotify_jam.step == SpotifyJamStep::Ready
-        && !first.uri.contains(":local:")
-        && menu_item(ui, icons::SEND, "Envoyer sur Spotify", false)
-    {
+    if cx.state.spotify_jam.step == SpotifyJamStep::Ready && menu_item(ui, icons::SEND, "Envoyer sur Spotify", false) {
         cx.open(Dialog::SendOnSpotify(first.clone()));
     }
     menu_separator(ui);
@@ -208,12 +240,22 @@ pub fn tracks_menu(ui: &mut Ui, cx: &mut Cx, tracks: &[Track], origin: Origin) -
         cx.send(Command::Radio(radio_of(first)));
     }
     if first.is_episode() {
+        if let Some(id) = first.uri.strip_prefix("spotify:episode:")
+            && menu_item(ui, icons::FILE_TEXT, "Voir l'épisode", false)
+        {
+            cx.go(Route::Episode(id.to_owned()));
+        }
         if let Some(route) = album_route(first)
             && menu_item(ui, icons::PODCAST, "Voir le podcast", false)
         {
             cx.go(route);
         }
     } else {
+        if let Some(id) = first.uri.strip_prefix("spotify:track:")
+            && menu_item(ui, icons::MUSIC, "Voir le titre", false)
+        {
+            cx.go(Route::Song(id.to_owned()));
+        }
         for artist in first.artists.iter().take(4) {
             if let Some(id) = &artist.id
                 && menu_item(ui, icons::USER_ROUND, &format!("Voir {}", artist.name), false)
@@ -318,7 +360,7 @@ fn draw(ui: &mut Ui, cx: &mut Cx, rect: Rect, id: Id, row: &Row, selected: bool,
     let Row { track, number, note, .. } = *row;
     let compact = rect.height() < ROW - 1.0;
     let barred = track.explicit && cx.state.session.preferences.hide_explicit;
-    let playable = track.playable && !barred;
+    let playable = track.playable && !barred && !hidden(cx, track);
     let current = cx.state.player.is_current(&track.uri);
     let playing = current && !cx.state.player.paused;
     let area = ui.interact(rect, id, if movable { Sense::click_and_drag() } else { Sense::CLICK });

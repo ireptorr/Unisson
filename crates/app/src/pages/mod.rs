@@ -6,6 +6,8 @@ mod chunks;
 mod collections;
 mod concerts;
 mod dj;
+mod episode;
+mod files;
 mod genres;
 mod home;
 mod jam;
@@ -19,6 +21,7 @@ mod releases;
 mod search;
 pub mod settings;
 mod shows;
+mod song;
 mod spotify_jam;
 mod stats;
 mod tops;
@@ -30,6 +33,7 @@ use unisson_core::model::Kind;
 
 pub use self::chunks::Chunks;
 pub use self::concerts::PlaceSearch;
+pub use self::files::files_art;
 pub use self::home::liked_art;
 pub use self::lyrics::{Lyrics, wanted};
 pub use self::search::{Target, target};
@@ -55,12 +59,17 @@ pub enum Route {
     /// Rang dans la liste des genres.
     Genre(usize),
     Liked,
+    /// La musique de cet ordinateur.
+    Files,
     /// Épisodes de podcast enregistrés.
     Episodes,
     Search,
     Playlist(String),
     Album(String),
     Artist(String),
+    /// Un titre, avec ses paroles et ce qui va avec.
+    Song(String),
+    Episode(String),
     /// Profil d'un ami Spotify.
     Person(String),
     Show(String),
@@ -88,6 +97,9 @@ enum View {
     Mixes(mixes::Mixes),
     Genre(genres::Genre),
     Liked(Box<collections::Liked>),
+    Files(Box<files::Files>),
+    Song(Box<song::Song>),
+    Episode(Box<episode::Episode>),
     Episodes(shows::Episodes),
     Search(Box<search::Search>),
     Playlist(Box<collections::Playlist>),
@@ -128,6 +140,9 @@ impl Page {
             Route::Mixes => View::Mixes(mixes::Mixes::new(cx)),
             Route::Genre(index) => View::Genre(genres::Genre::new(cx, *index)),
             Route::Liked => View::Liked(Box::new(collections::Liked::new(cx))),
+            Route::Files => View::Files(Box::new(files::Files::new(cx))),
+            Route::Song(id) => View::Song(Box::new(song::Song::new(cx, id))),
+            Route::Episode(id) => View::Episode(Box::new(episode::Episode::new(cx, id))),
             Route::Episodes => View::Episodes(shows::Episodes::default()),
             Route::Search => View::Search(Box::default()),
             Route::Playlist(id) => View::Playlist(Box::new(collections::Playlist::new(cx, id))),
@@ -177,6 +192,9 @@ impl Page {
                 View::Mixes(view) => view.ui(ui, cx),
                 View::Genre(view) => view.ui(ui, cx),
                 View::Liked(view) => view.ui(ui, cx),
+                View::Files(view) => view.ui(ui, cx),
+                View::Song(view) => view.ui(ui, cx),
+                View::Episode(view) => view.ui(ui, cx),
                 View::Episodes(view) => view.ui(ui, cx),
                 View::Search(view) => view.ui(ui, cx),
                 View::Playlist(view) => view.ui(ui, cx),

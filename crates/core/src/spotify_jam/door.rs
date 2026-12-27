@@ -25,6 +25,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Door {
     auth: Arc<Auth>,
     http: reqwest::Client,
+    proxy: Option<url::Url>,
     fake: Option<String>,
     session: Arc<Mutex<Option<Session>>>,
     /// Tenu pendant une connexion : deux demandes n'en ouvrent pas deux.
@@ -50,8 +51,10 @@ fn refused(error: &librespot_core::Error) -> Error {
 }
 
 impl Door {
-    pub fn new(auth: Arc<Auth>, http: reqwest::Client, fake: Option<String>) -> Self {
-        Self { auth, http, fake, session: Arc::default(), opening: Arc::default() }
+    pub fn new(auth: Arc<Auth>, http: reqwest::Client, fake: Option<String>, proxy: Option<&str>) -> Self {
+        // Cette connexion-là ne sait passer que par un serveur HTTP.
+        let proxy = proxy.and_then(|proxy| url::Url::parse(proxy).ok()).filter(|url| url.scheme() == "http");
+        Self { auth, http, fake, proxy, session: Arc::default(), opening: Arc::default() }
     }
 
     pub fn close(&mut self) {
@@ -232,7 +235,7 @@ impl Door {
             return Ok(session);
         }
         let token = self.auth.token().await?;
-        let session = Session::new(SessionConfig::default(), None);
+        let session = Session::new(SessionConfig { proxy: self.proxy.clone(), ..SessionConfig::default() }, None);
         session.connect(Credentials::with_access_token(token), false).await.map_err(|error| {
             tracing::warn!(%error, "session des Jams refusée");
             refused(&error)

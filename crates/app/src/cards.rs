@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CursorIcon, Id, Popup, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use unisson_core::model::{Card, Kind, Named};
-use unisson_core::{Command, Folder, LIKED, RadioSeed};
+use unisson_core::{Command, FILES, Folder, LIKED, RadioSeed};
 
 use crate::cx::Cx;
 use crate::dialogs::Dialog;
@@ -92,6 +92,9 @@ pub fn card_menu(ui: &mut Ui, cx: &mut Cx, card: &Card) {
         } else {
             cx.send(command);
         }
+    }
+    if card.kind == Kind::Artist {
+        crate::tracks::hide_entry(ui, cx, &card.uri, &card.name, "cet artiste");
     }
     share_menu(ui, cx, &card.uri, &card.name);
 }
@@ -330,7 +333,8 @@ pub fn page_head(
     let art_side = if ui.available_width() < 560.0 { 148.0 } else { ART };
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), art_side));
     let liked = card.uri == LIKED;
-    let tone = if liked {
+    let files = card.uri == FILES;
+    let tone = if liked || files {
         Some((music(), 1.0))
     } else {
         let shown = card.image.as_deref().and_then(|url| cx.pictures.get(ui.ctx(), cx.core, url, Size::Medium));
@@ -346,6 +350,8 @@ pub fn page_head(
     ui.painter().add(shadow.as_shape(art, egui::CornerRadius::same(widgets::round(radius))));
     if liked {
         crate::pages::liked_art(ui, art, 8.0, art_side * 0.38);
+    } else if files {
+        crate::pages::files_art(ui, art, 8.0, art_side * 0.38);
     } else {
         picture(ui, cx, art, card, Size::Medium, radius);
     }

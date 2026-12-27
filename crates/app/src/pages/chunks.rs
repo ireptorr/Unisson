@@ -52,6 +52,11 @@ impl<T: Clone> Chunks<T> {
         Self { everything: true, ..Self::default() }
     }
 
+    /// Une liste que l'on a déjà en entier.
+    pub fn ready_with(items: &[T]) -> Self {
+        Self { items: items.to_vec(), total: items.len(), ready: true, next: None, ..Self::default() }
+    }
+
     pub fn load_everything(&mut self) {
         self.everything = true;
     }

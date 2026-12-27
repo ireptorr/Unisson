@@ -1861,8 +1861,8 @@ impl Conductor {
             }
 
             Command::Play { tracks, start, context } => self.play_from(&tracks, start, context),
-            Command::PlayAll { tracks, context } => self.play_all(&tracks, context),
-            Command::PlayShuffled { tracks, context } => self.play_shuffled(&tracks, context),
+            Command::PlayAll { tracks, context } => self.play_all(&self.known_list(tracks, context.as_deref()), context),
+            Command::PlayShuffled { tracks, context } => self.play_shuffled(&self.known_list(tracks, context.as_deref()), context),
             Command::PlayFrom { track, context, position } => {
                 if self.state.social.jam.is_some() {
                     return self.notify("Un jam ne lit que de la musique.");

@@ -7,7 +7,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 use unisson_core::model::{Card, Kind};
-use unisson_core::{Command, Folder, LIKED, LibrarySort, LibraryView};
+use unisson_core::{Command, FILES, Folder, LIKED, LibrarySort, LibraryView, SpotifyFolder};
 
 use crate::cards::{Heard, card_menu, card_route, heard, picture, play_card, play_or_pause, put_in_folder};
 use crate::cx::{Cx, Dragged};
@@ -56,6 +56,11 @@ struct Made {
     sort: LibrarySort,
     pins: Vec<String>,
     folders: Vec<Folder>,
+    /// La musique de l'ordinateur est montrée.
+    files: bool,
+    /// Dossiers de l'appli Spotify, et ceux qui sont dépliés.
+    theirs: Arc<Vec<SpotifyFolder>>,
+    unfolded: Vec<String>,
 }
 
 /// Une ligne de la bibliothèque.
@@ -70,11 +75,18 @@ enum Item {
         inside: bool,
     },
     Folder {
-        index: usize,
+        place: Place,
         name: String,
         count: usize,
         open: bool,
     },
+}
+
+/// À qui est un dossier : à Unisson, avec son rang, ou à l'appli Spotify, avec son identifiant.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Place {
+    Own(usize),
+    Spotify(String),
 }
 
 #[derive(Default)]
@@ -112,6 +124,9 @@ impl Sidebar {
             sort: preferences.library_sort,
             pins: preferences.pins.clone(),
             folders: preferences.folders.clone(),
+            files: preferences.local.on,
+            theirs: Arc::clone(shelf.folders()),
+            unfolded: preferences.open_folders.clone(),
         };
         if self.made.as_ref() == Some(&made) {
             return;
@@ -300,6 +315,9 @@ fn arranged(cards: Vec<Card>, made: &Made) -> Vec<Item> {
     let mut view = Vec::new();
     if plain && made.filter.is_none_or(|kind| kind == Kind::Playlist) {
         view.push(Item::Fixed(Route::Liked));
+        if made.files {
+            view.push(Item::Fixed(Route::Files));
+        }
     }
     if plain && (made.filter == Some(Kind::Show)) {
         view.push(Item::Fixed(Route::Episodes));
@@ -313,8 +331,21 @@ fn arranged(cards: Vec<Card>, made: &Made) -> Vec<Item> {
         for (index, folder) in made.folders.iter().enumerate() {
             let (inside, others): (Vec<Card>, Vec<Card>) = rest.into_iter().partition(|card| folder.items.contains(&card.uri));
             rest = others;
-            view.push(Item::Folder { index, name: folder.name.clone(), count: inside.len(), open: folder.open });
+            view.push(Item::Folder { place: Place::Own(index), name: folder.name.clone(), count: inside.len(), open: folder.open });
             if folder.open {
+                view.extend(inside.into_iter().map(|card| Item::Card { card, pinned: false, inside: true }));
+            }
+        }
+        // Ce qui est rangé dans Unisson passe avant le rangement de l'appli Spotify.
+        for folder in made.theirs.iter() {
+            let (inside, others): (Vec<Card>, Vec<Card>) = rest.into_iter().partition(|card| folder.items.contains(&card.uri));
+            rest = others;
+            if inside.is_empty() {
+                continue;
+            }
+            let open = made.unfolded.contains(&folder.id);
+            view.push(Item::Folder { place: Place::Spotify(folder.id.clone()), name: folder.name.clone(), count: inside.len(), open });
+            if open {
                 view.extend(inside.into_iter().map(|card| Item::Card { card, pinned: false, inside: true }));
             }
         }
@@ -342,6 +373,9 @@ fn create_menu(ui: &mut Ui, cx: &mut Cx) {
     if menu_item(ui, icons::HEADPHONES, "Lancer un Jam", false) {
         cx.go(Route::Jam);
     }
+    if !cx.state.session.preferences.local.on && menu_item(ui, icons::FOLDER_OPEN, "Ajouter mes fichiers locaux", false) {
+        cx.go(Route::Files);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -364,6 +398,7 @@ impl Item {
     fn name(&self) -> &str {
         match self {
             Self::Fixed(Route::Liked) => "Titres likés",
+            Self::Fixed(Route::Files) => "Fichiers locaux",
             Self::Fixed(_) => "Épisodes gardés",
             Self::Card { card, .. } => &card.name,
             Self::Folder { name, .. } => name,
@@ -372,9 +407,13 @@ impl Item {
 
     fn id(&self, base: Id) -> Id {
         match self {
-            Self::Fixed(route) => base.with(matches!(route, Route::Liked)),
+            Self::Fixed(route) => base.with(match route {
+                Route::Liked => "likés",
+                Route::Files => "fichiers",
+                _ => "épisodes",
+            }),
             Self::Card { card, .. } => base.with(&card.uri),
-            Self::Folder { index, .. } => base.with(("dossier", *index)),
+            Self::Folder { place, .. } => base.with(("dossier", place)),
         }
     }
 
@@ -390,6 +429,7 @@ impl Item {
     fn uri(&self) -> Option<&str> {
         match self {
             Self::Fixed(Route::Liked) => Some(LIKED),
+            Self::Fixed(Route::Files) => Some(FILES),
             Self::Card { card, .. } => Some(&card.uri),
             Self::Fixed(_) | Self::Folder { .. } => None,
         }
@@ -397,6 +437,7 @@ impl Item {
 
     fn detail(&self) -> String {
         match self {
+            Self::Fixed(Route::Files) => "Sur cet ordinateur".to_owned(),
             Self::Fixed(_) => "Playlist".to_owned(),
             Self::Folder { count: 0, .. } => "Dossier vide".to_owned(),
             Self::Folder { count, .. } => format!("Dossier · {}", crate::format::count(*count, "élément")),
@@ -410,6 +451,7 @@ impl Item {
     fn picture(&self, ui: &Ui, cx: &mut Cx, art: Rect, size: Size) {
         match self {
             Self::Fixed(Route::Liked) => crate::pages::liked_art(ui, art, 7.0, art.width() * 0.42),
+            Self::Fixed(Route::Files) => crate::pages::files_art(ui, art, 7.0, art.width() * 0.42),
             Self::Fixed(_) => {
                 ui.painter().rect_filled(art, 7, music());
                 paint_icon(ui, art.center(), icons::CIRCLE_CHECK, art.width() * 0.44, ON_MUSIC);
@@ -437,7 +479,19 @@ impl Item {
                     return play_card(cx, card);
                 }
             }
-            Self::Folder { index, name, open: opened, .. } => {
+            Self::Folder { place: Place::Spotify(id), open: opened, .. } => {
+                if open.clicked() {
+                    let opened = *opened;
+                    cx.prefer(|preferences| {
+                        preferences.open_folders.retain(|known| known != id);
+                        if !opened {
+                            preferences.open_folders.push(id.clone());
+                        }
+                    });
+                }
+                menu(Popup::context_menu(open), |ui| create_menu(ui, cx));
+            }
+            Self::Folder { place: Place::Own(index), name, open: opened, .. } => {
                 let index = *index;
                 drop_in_folder(ui, cx, frame, index);
                 menu(Popup::context_menu(open), |ui| folder_menu(ui, cx, index, name));
@@ -667,12 +721,17 @@ mod tests {
             text: String::new(),
             sort: LibrarySort::Added,
             pins: vec![uri("d"), uri("a")],
+            files: false,
+            theirs: Arc::new(vec![SpotifyFolder { id: "1".into(), name: "Soirées".into(), items: vec![uri("b"), uri("e")] }]),
+            unfolded: vec!["1".into()],
             folders: vec![folder("Ouvert", &["b"], true), folder("Fermé", &["c"], false)],
         };
         let names = |made: &Made| -> Vec<String> {
             arranged(["a", "b", "c", "d", "e"].map(card).to_vec(), made).iter().map(|item| item.name().to_owned()).collect()
         };
-        assert_eq!(names(&made), ["Titres likés", "d", "a", "Ouvert", "b", "Fermé", "e"]);
+        assert_eq!(names(&made), ["Titres likés", "d", "a", "Ouvert", "b", "Fermé", "Soirées", "e"]);
+        made.files = true;
+        assert_eq!(names(&made)[..2], ["Titres likés", "Fichiers locaux"]);
         // Une recherche oublie les dossiers : rien ne doit y rester caché.
         made.text = "x".into();
         assert_eq!(names(&made), ["d", "a", "b", "c", "e"]);

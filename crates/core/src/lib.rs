@@ -20,6 +20,7 @@
 //! - [`local`] : le petit serveur local qui sert cette page et le retour de connexion.
 
 mod blend;
+mod cache;
 mod canvas;
 mod concerts;
 mod conductor;
@@ -31,6 +32,7 @@ mod jam;
 mod listens;
 mod local;
 mod lyrics;
+mod network;
 mod plan;
 mod player;
 mod random;
@@ -56,12 +58,13 @@ use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
 
-pub use crate::blend::{Blend, BlendInvite, BlendPerson, BlendStep, BlendStory};
+pub use crate::blend::{Blend, BlendInvite, BlendPerson, BlendStep, BlendStory, SpotifyFolder};
+pub use crate::cache::PLAYER as PLAYER_DATA;
 pub use crate::canvas::Canvas;
 pub use crate::concerts::{Concert, ConcertFilter, ConcertGenre, ConcertGroup, ConcertPage, ConcertPlace, Concerts, Offer, Place};
 pub use crate::conductor::{Command, RadioSeed, SleepIn};
 use crate::conductor::{Conductor, Input, Parts};
-pub use crate::discover::{ArtistMore, Credit, Discover, OpenData, Section};
+pub use crate::discover::{ArtistMore, ArtistPick, Credit, Discover, Merch, OpenData, Section};
 pub use crate::dj::Dj;
 pub use crate::files::FILES;
 use crate::files::{COVER, Files};
@@ -69,6 +72,7 @@ pub use crate::listens::Listen;
 use crate::listens::Listens;
 use crate::lyrics::Lyrics;
 pub use crate::lyrics::{Line, Wanted};
+pub use crate::network::clean_proxy;
 pub use crate::plan::Planned;
 pub use crate::player::{Player, Status as PlayerStatus};
 use crate::secrets::Secrets;
@@ -199,6 +203,7 @@ pub struct Core {
     updater: Updater,
     player_page: String,
     key: String,
+    data: PathBuf,
 }
 
 impl Core {
@@ -215,13 +220,15 @@ impl Core {
         let origin = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
         std::fs::create_dir_all(&config.data).context("dossier de données inaccessible")?;
 
-        let http = reqwest::Client::builder()
+        cache::obey(&config.data);
+        let settings = Arc::new(Settings::load(&config.data));
+        let proxy = settings.get().preferences.proxy;
+        let http = network::through(reqwest::Client::builder(), proxy.as_deref())
             .timeout(HTTP_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("Unisson/", env!("CARGO_PKG_VERSION")))
             .build()?;
         let (inputs, inbox) = mpsc::unbounded_channel();
-        let settings = Arc::new(Settings::load(&config.data));
         let secrets = Arc::new(Secrets::new(&config.data));
         let auth = Arc::new(Auth::new(
             http.clone(),
@@ -235,7 +242,7 @@ impl Core {
         let link = Link::start(http.clone(), Arc::clone(&auth), Arc::clone(&secrets), Arc::clone(&settings), inputs.clone());
         let key = random::secret();
         let jam_auth = Arc::new(spotify_jam::auth(http.clone(), Arc::clone(&secrets), config.spotify_accounts, &origin));
-        let door = Door::new(Arc::clone(&jam_auth), http.clone(), config.spotify_jams);
+        let door = Door::new(Arc::clone(&jam_auth), http.clone(), config.spotify_jams, proxy.as_deref());
         let (jams, profiles) = spotify_jam::start(Arc::clone(&jam_auth), http.clone(), door.clone(), inputs.clone());
         let discover = Arc::new(Discover::new(Arc::clone(&api), http.clone(), door, config.open_data));
         let listens = Arc::new(Listens::load(&config.data));
@@ -257,7 +264,7 @@ impl Core {
         tokio::spawn(conductor.run(inbox));
         tokio::spawn(discord::run(config.discord, state.clone()));
         tokio::spawn(local::serve(listener, origin.clone(), key.clone(), auth, jam_auth, Arc::clone(&files), inputs.clone()));
-        let updater = Updater::start(config.updates, Arc::clone(&wake));
+        let updater = Updater::start(config.updates, proxy, Arc::clone(&wake));
         drop(inside);
         Ok(Self {
             runtime: Some(runtime),
@@ -275,6 +282,7 @@ impl Core {
             wake,
             player_page: format!("{origin}/player"),
             key,
+            data: config.data,
         })
     }
 
@@ -290,6 +298,19 @@ impl Core {
     /// Pour lire l'état et commander depuis ailleurs que l'interface.
     pub fn remote_control(&self) -> RemoteControl {
         RemoteControl { inputs: self.inputs.clone(), state: self.state.clone() }
+    }
+
+    /// Place prise par ce que le lecteur garde en réserve, en octets.
+    pub fn cache_size(&self) -> Remote<u64> {
+        let data = self.data.clone();
+        self.background(async move {
+            tokio::task::spawn_blocking(move || cache::size(&data)).await.map_err(|_| Failure::new("taille inconnue"))
+        })
+    }
+
+    /// La réserve se vide au prochain lancement. Faux si le disque refuse.
+    pub fn empty_cache(&self) -> bool {
+        cache::empty_next_time(&self.data)
     }
 
     /// Où en est la mise à jour de l'application.

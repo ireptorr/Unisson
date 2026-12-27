@@ -144,17 +144,57 @@ fn link(page: &Value, name: &str) -> Option<String> {
     ["https://open.spotify.com/", "https://spotify.link/"].iter().any(|host| link.starts_with(host)).then(|| link.to_owned())
 }
 
+/// Dossier de playlists rangé dans l'appli Spotify. Unisson le montre sans y toucher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotifyFolder {
+    pub id: String,
+    /// « Parent / Enfant » pour un dossier dans un dossier.
+    pub name: String,
+    pub items: Vec<String>,
+}
+
+/// La liste des playlists est à plat : un dossier y a un début et une fin.
+fn folders(root: &Value) -> Vec<SpotifyFolder> {
+    let mut found: Vec<SpotifyFolder> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for uri in list(root.pointer("/contents/items")).filter_map(|item| item.get("uri")?.as_str()) {
+        if let Some(group) = uri.strip_prefix("spotify:start-group:") {
+            let (id, name) = group.split_once(':').unwrap_or((group, ""));
+            let name = url::form_urlencoded::parse(format!("a={name}").as_bytes()).next().map(|(_, name)| name.into_owned());
+            let name = name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Sans nom".to_owned());
+            let name = open.last().map_or_else(|| name.clone(), |parent| format!("{} / {name}", found[*parent].name));
+            open.push(found.len());
+            found.push(SpotifyFolder { id: id.to_owned(), name, items: Vec::new() });
+        } else if uri.starts_with("spotify:end-group:") {
+            open.pop();
+        } else if let Some(folder) = open.last() {
+            found[*folder].items.push(uri.to_owned());
+        }
+    }
+    found
+}
+
 impl Discover {
+    /// Les dossiers de playlists de ce compte.
+    pub async fn folders(&self) -> Result<Vec<SpotifyFolder>> {
+        Ok(folders(&self.rootlist().await?))
+    }
+
     /// Les Blends auxquels ce compte participe.
     pub async fn blends(&self) -> Result<Vec<Card>> {
+        let found = blends(&self.rootlist().await?);
+        tracing::info!(count = found.len(), "Blends lus");
+        Ok(found)
+    }
+
+    /// Toutes les playlists du compte, dans l'ordre de l'appli Spotify.
+    async fn rootlist(&self) -> Result<Value> {
         let mut door = self.door()?;
         let me = door.me().await?;
         let mut path = url::Url::parse("https://a/playlist/v2/user").map_err(|_| Error::NotFound)?;
         path.path_segments_mut().map_err(|()| Error::NotFound)?.extend([me.as_str(), "rootlist"]);
         let path = format!("{}?decorate=revision,length,attributes,timestamp,owner,capabilities", path.path());
-        let found = blends(&door.get_common(&path).await?);
-        tracing::info!(count = found.len(), "Blends lus");
-        Ok(found)
+        door.get_common(&path).await
     }
 
     pub async fn blend(&self, id: &str) -> Result<Blend> {
@@ -202,6 +242,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn lit_les_dossiers_de_l_appli_spotify() {
+        let root = json!({ "contents": { "items": [
+            { "uri": "spotify:playlist:a" }, { "uri": "spotify:start-group:1:Soir%C3%A9es+calmes" }, { "uri": "spotify:playlist:b" },
+            { "uri": "spotify:start-group:2:Hiver" }, { "uri": "spotify:playlist:c" }, { "uri": "spotify:end-group:2" },
+            { "uri": "spotify:playlist:d" }, { "uri": "spotify:end-group:1" }, { "uri": "spotify:playlist:e" },
+        ] } });
+        let found = folders(&root);
+        let names: Vec<_> = found.iter().map(|folder| (folder.name.as_str(), folder.items.len())).collect();
+        assert_eq!(names, [("Soirées calmes", 2), ("Soirées calmes / Hiver", 1)]);
+        assert_eq!(found[0].items, ["spotify:playlist:b", "spotify:playlist:d"]);
+    }
 
     #[test]
     fn ne_propose_de_rejoindre_que_l_invitation_d_un_autre() {
