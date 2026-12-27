@@ -16,6 +16,9 @@ pub enum Error {
     RateLimited(u64),
     #[error("Spotify refuse cette action")]
     Forbidden,
+    /// Un refus des adresses internes, où ni Premium ni le Client ID n'y sont pour rien.
+    #[error("Spotify refuse cette page à Unisson")]
+    Refused,
     #[error("introuvable")]
     NotFound,
     #[error("Spotify injoignable : {0}")]

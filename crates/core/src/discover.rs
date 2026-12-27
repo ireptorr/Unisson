@@ -23,12 +23,29 @@ use crate::spotify::model::{Card, Kind, Named, Track};
 use crate::spotify::{Api, Error, Result, plain};
 use crate::spotify_jam::{Door, Operation};
 
-const HOME: Operation = Operation { name: "homeSection", hash: "eb3fba2d388cf4fc4d696b1757a58584e9538a3b515ea742e9cc9465807340be" };
-const ARTIST: Operation =
-    Operation { name: "queryArtistOverview", hash: "4bc52527bb77a5f8bbb9afe491e9aa725698d29ab73bff58d49169ee29800167" };
+const HOME: Operation = Operation {
+    name: "homeSection",
+    hashes: &[
+        "eb3fba2d388cf4fc4d696b1757a58584e9538a3b515ea742e9cc9465807340be",
+        "b15801631eddd11480e2ffff75f2e7e68678c3f2fa4e9893829ee6b7dff1ff0b",
+    ],
+};
+const ARTIST: Operation = Operation {
+    name: "queryArtistOverview",
+    hashes: &[
+        "4bc52527bb77a5f8bbb9afe491e9aa725698d29ab73bff58d49169ee29800167",
+        "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7",
+    ],
+};
 const RELATED: Operation =
-    Operation { name: "queryArtistRelated", hash: "3d031d6cb22a2aa7c8d203d49b49df731f58b1e2799cc38d9876d58771aa66f3" };
-const ALBUM: Operation = Operation { name: "getAlbum", hash: "b9bfabef66ed756e5e13f68a942deb60bd4125ec1f1be8cc42769dc0259b4b10" };
+    Operation { name: "queryArtistRelated", hashes: &["3d031d6cb22a2aa7c8d203d49b49df731f58b1e2799cc38d9876d58771aa66f3"] };
+const ALBUM: Operation = Operation {
+    name: "getAlbum",
+    hashes: &[
+        "b9bfabef66ed756e5e13f68a942deb60bd4125ec1f1be8cc42769dc0259b4b10",
+        "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f",
+    ],
+};
 
 /// Rangées de l'accueil de Spotify que l'on sait montrer.
 const SECTIONS: [(&str, &str); 5] = [
@@ -246,7 +263,8 @@ impl Discover {
         let rows = SECTIONS.map(|(id, _)| {
             let variables = json!({
                 "uri": format!("spotify:section:{id}"), "country": country, "timeZone": zone, "sp_t": token,
-                "sectionItemsLimit": 20, "sectionItemsOffset": 0,
+                "sectionItemsLimit": 20, "sectionItemsOffset": 0, "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+                "includeHomeChapterVideoCards": false, "includeEpisodeContentRatingsV2": false,
             });
             let mut door = self.door.clone();
             async move { door.page(HOME, variables).await }
@@ -321,7 +339,12 @@ impl Discover {
     async fn artist_inside(&self, id: &str) -> Result<ArtistMore> {
         let mut door = self.door.clone();
         let uri = format!("spotify:artist:{id}");
-        let page = door.page(ARTIST, json!({ "uri": uri, "locale": "", "includePrerelease": true })).await?;
+        let page = door
+            .page(
+                ARTIST,
+                json!({ "uri": uri, "locale": "", "includePrerelease": true, "preReleaseV2": false, "includeMusicVideoPreviews": false }),
+            )
+            .await?;
         let artist = page.pointer("/data/artistUnion").ok_or(Error::Unexpected(200))?;
         let counts = plays(artist.pointer("/discography/topTracks").unwrap_or(&Value::Null));
         let ids: Vec<String> = counts.iter().filter_map(|(uri, _)| Some(uri.strip_prefix("spotify:track:")?.to_owned())).collect();

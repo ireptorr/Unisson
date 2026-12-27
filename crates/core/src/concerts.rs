@@ -14,21 +14,30 @@ use crate::spotify::model::{Card, Kind, Named};
 use crate::spotify::{Error, Result};
 use crate::spotify_jam::Operation;
 
-const FEED: Operation = Operation { name: "concertFeed", hash: "9cae2dbee3f47904c60bab45256260b3ddb9844d5ef25038c17112619d14ce9a" };
-const COUNT: Operation = Operation { name: "concertCount", hash: "29be9d486e073a49268e13ed9e2d2180187e669fcb7a19b98011aca7ab61b141" };
-const GENRES: Operation = Operation { name: "concertConcepts", hash: "a409c1eb39b6345e7993d424d2408b65a6699bafc2b8a03217033e517cd76b72" };
-const HOME: Operation = Operation { name: "userLocation", hash: "079939378ca79b67c6d047be9152ea940d21f10bbfa2f5d4cf4d8320d87774c2" };
+const FEED: Operation = Operation { name: "concertFeed", hashes: &["9cae2dbee3f47904c60bab45256260b3ddb9844d5ef25038c17112619d14ce9a"] };
+const COUNT: Operation = Operation { name: "concertCount", hashes: &["29be9d486e073a49268e13ed9e2d2180187e669fcb7a19b98011aca7ab61b141"] };
+const GENRES: Operation =
+    Operation { name: "concertConcepts", hashes: &["a409c1eb39b6345e7993d424d2408b65a6699bafc2b8a03217033e517cd76b72"] };
+const HOME: Operation = Operation { name: "userLocation", hashes: &["079939378ca79b67c6d047be9152ea940d21f10bbfa2f5d4cf4d8320d87774c2"] };
 const PLACE: Operation =
-    Operation { name: "concertLocationDetails", hash: "b13f195349f188fee25480ae889d782852d68663bf07743c654244454750d681" };
+    Operation { name: "concertLocationDetails", hashes: &["b13f195349f188fee25480ae889d782852d68663bf07743c654244454750d681"] };
 const PLACES: Operation =
-    Operation { name: "searchConcertLocations", hash: "43ededefcba8b3f519fd0c2d6c025dfeec9f742cf47d04a3c3711d95b27deda3" };
-const ARTIST: Operation = Operation { name: "ArtistConcerts", hash: "ef53c43b865496b9890b7167eab1dc614a8949ef9451b3c41184ea888de8bd2b" };
-const CONCERT: Operation = Operation { name: "concert", hash: "21afefc1c7f9e38cbf7c60d03f5c8b6e602b7a91e04f2c2e0aa7d1743052768e" };
+    Operation { name: "searchConcertLocations", hashes: &["43ededefcba8b3f519fd0c2d6c025dfeec9f742cf47d04a3c3711d95b27deda3"] };
+const ARTIST: Operation =
+    Operation { name: "ArtistConcerts", hashes: &["ef53c43b865496b9890b7167eab1dc614a8949ef9451b3c41184ea888de8bd2b"] };
+const CONCERT: Operation = Operation {
+    name: "concert",
+    hashes: &[
+        "21afefc1c7f9e38cbf7c60d03f5c8b6e602b7a91e04f2c2e0aa7d1743052768e",
+        "3bd57025db4f4b2ccd76f1d7b23b24d6929b5fecc8901983bb062e6b530e5872",
+    ],
+};
 
 const CONCERT_URI: &str = "spotify:concert:";
-const SAVE: Operation = Operation { name: "addConcertToLibrary", hash: "c4670bb9503f201cff5a61ee426a0aa93cac0eaa1c1b9b8c66d53e058f270f7c" };
+const SAVE: Operation =
+    Operation { name: "addConcertToLibrary", hashes: &["c4670bb9503f201cff5a61ee426a0aa93cac0eaa1c1b9b8c66d53e058f270f7c"] };
 const FORGET: Operation =
-    Operation { name: "removeConcertFromLibrary", hash: "2b6a3dc45db6b423eb36c628ccb26768f2c03e75ae274e09a1701336d46dd21d" };
+    Operation { name: "removeConcertFromLibrary", hashes: &["2b6a3dc45db6b423eb36c628ccb26768f2c03e75ae274e09a1701336d46dd21d"] };
 /// Portraits cherchés un par un pour l'affiche d'un concert.
 const PORTRAITS: usize = 6;
 
@@ -182,7 +191,9 @@ impl Discover {
     }
 
     pub async fn concert(&self, id: &str) -> Result<ConcertPage> {
-        let page = self.page(CONCERT, json!({ "uri": format!("{CONCERT_URI}{id}"), "authenticated": true })).await?;
+        let page = self
+            .page(CONCERT, json!({ "uri": format!("{CONCERT_URI}{id}"), "authenticated": true, "supportsPremiumUpsell": false }))
+            .await?;
         let mut found = page.pointer("/data/concert").and_then(concert_page).ok_or(Error::NotFound)?;
         for artist in found.artists.iter_mut().filter(|artist| artist.image.is_none()).take(PORTRAITS) {
             match self.api().artist(&artist.id).await {

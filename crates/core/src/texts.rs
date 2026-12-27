@@ -27,6 +27,7 @@ impl From<Error> for Failure {
             Error::LoggedOut => "Ta session Spotify a expiré. Reconnecte-toi dans les réglages.",
             Error::RateLimited(seconds) => return Self(format!("Spotify demande une pause. Réessaie dans {seconds} s.")),
             Error::Forbidden => "Spotify refuse cette action. Il faut un compte Premium, déclaré dans ton application Spotify.",
+            Error::Refused => "Spotify ne laisse pas Unisson lire cette page pour le moment. Ton compte n'y est pour rien.",
             Error::NotFound => "Spotify ne trouve pas cet élément.",
             Error::Network(_) => "Connexion impossible. Vérifie ton accès à Internet.",
             Error::Unexpected(_) => "Spotify a répondu une erreur. Réessaie dans un instant.",
