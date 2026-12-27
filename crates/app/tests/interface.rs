@@ -482,7 +482,7 @@ fn porte_sa_propre_barre_de_titre() {
     window.harness.key_press(Key::Escape);
     window.settle();
 
-    window.harness.set_size(vec2(940.0, 600.0));
+    window.harness.set_size(vec2(940.0, 500.0));
     window.capture("73-barre-de-titre-etroite");
     window.click("Mini-lecteur");
     window.harness.set_size(vec2(330.0, 464.0));
@@ -596,7 +596,7 @@ fn vit_avec_ses_amis() {
     assert!(window.state().social.me.is_some());
 
     // La plus petite fenêtre permise.
-    window.harness.set_size(vec2(940.0, 600.0));
+    window.harness.set_size(vec2(940.0, 500.0));
     window.click("Accueil");
     window.see("Écouté récemment");
     window.capture("28-petite-fenetre");

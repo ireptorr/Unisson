@@ -44,7 +44,8 @@ const VOLUME_STEP: f32 = 0.05;
 /// Grossissements proposés.
 pub const ZOOMS: [f32; 7] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.6];
 const SEEK_STEP: Duration = Duration::from_secs(5);
-pub const LEAST_WINDOW: [f32; 2] = [940.0, 600.0];
+/// Tient dans la moitié et dans le quart d'un écran de 1920 × 1080, où l'on ancre volontiers une fenêtre.
+pub const LEAST_WINDOW: [f32; 2] = [940.0, 500.0];
 pub const USUAL_WINDOW: [f32; 2] = [1280.0, 800.0];
 
 pub struct App {
